@@ -72,7 +72,7 @@ func validateOrderRefundEligibility(targetOrder *models.OrderRecord) (int, strin
 
 // RequestRefundOTP godoc
 // @Summary Meminta kode OTP untuk pengajuan refund
-// @Description Meminta kode OTP yang akan dikirimkan ke email pemilik tiket untuk validasi refund.
+// @Description Meminta kode OTP yang akan dikirimkan ke email pemilik tiket untuk validasi refund sekaligus mengembalikan metadata metode pembayaran awal (paymentMethod, paymentAccount, canAutoFillFromPayment) untuk auto-fill tujuan refund.
 // @Tags Refunds
 // @Accept json
 // @Produce json
@@ -163,20 +163,33 @@ func (c *RefundController) RequestRefundOTP(ctx *fiber.Ctx) error {
 
 	services.SendRefundOTPEmail(targetOrder.UserEmail, targetOrder.OrderCode, otpCode)
 
+	canAutoFill := models.IsEWalletPaymentMethod(targetOrder.PaymentMethod) && strings.TrimSpace(targetOrder.PaymentAccount) != ""
+	defaultBankName := models.DefaultBankNameFromPaymentMethod(targetOrder.PaymentMethod)
+	accountHolder := strings.TrimSpace(targetOrder.PaymentAccountHolder)
+	if accountHolder == "" {
+		accountHolder = strings.TrimSpace(targetOrder.UserName)
+	}
+
 	return ctx.JSON(models.APIResponse{
 		Success: true,
 		Message: "Kode OTP verifikasi refund telah dikirim ke email " + targetOrder.UserEmail,
 		Data: fiber.Map{
-			"orderCode": targetOrder.OrderCode,
-			"userEmail": targetOrder.UserEmail,
-			"expiresIn": "10 Menit",
+			"orderCode":              targetOrder.OrderCode,
+			"userEmail":              targetOrder.UserEmail,
+			"expiresIn":              "10 Menit",
+			"paymentMethod":          targetOrder.PaymentMethod,
+			"paymentMethodLabel":     models.FormatPaymentMethodLabel(targetOrder.PaymentMethod),
+			"paymentAccount":         targetOrder.PaymentAccount,
+			"paymentAccountHolder":   accountHolder,
+			"defaultBankName":        defaultBankName,
+			"canAutoFillFromPayment": canAutoFill,
 		},
 	})
 }
 
 // SubmitRefund godoc
 // @Summary Mengajukan formulir permohonan pengembalian dana (refund)
-// @Description Mengirimkan detail rekening bank dan alasan refund setelah memverifikasi kode OTP.
+// @Description Mengirimkan detail rekening bank dan alasan refund setelah memverifikasi kode OTP, atau memakai useOriginalPaymentMethod=true untuk mengembalikan dana langsung ke e-wallet pembayaran awal.
 // @Tags Refunds
 // @Accept json
 // @Produce json
@@ -203,8 +216,58 @@ func (c *RefundController) SubmitRefund(ctx *fiber.Ctx) error {
 	submitRefundInput.AccountHolder = strings.TrimSpace(submitRefundInput.AccountHolder)
 	submitRefundInput.Reason = strings.TrimSpace(submitRefundInput.Reason)
 
-	if submitRefundInput.OrderCode == "" || submitRefundInput.UserEmail == "" || submitRefundInput.OTPCode == "" ||
-		submitRefundInput.BankName == "" || submitRefundInput.AccountNumber == "" || submitRefundInput.AccountHolder == "" {
+	if submitRefundInput.OrderCode == "" || submitRefundInput.UserEmail == "" || submitRefundInput.OTPCode == "" {
+		return ctx.Status(fiber.StatusBadRequest).JSON(models.APIResponse{
+			Success: false,
+			Message: "Kode pesanan, email, dan kode OTP wajib diisi",
+		})
+	}
+
+	if submitRefundInput.UseOriginalPaymentMethod {
+		if c.orderRepo == nil && database.DB != nil {
+			c.orderRepo = repositories.NewOrderRepository(database.DB)
+		}
+		if c.orderRepo == nil {
+			return ctx.Status(fiber.StatusInternalServerError).JSON(models.APIResponse{
+				Success: false,
+				Message: "Layanan verifikasi pesanan tidak tersedia",
+			})
+		}
+		targetOrder, err := c.orderRepo.GetOrderByCode(ctx.Context(), submitRefundInput.OrderCode)
+		if err != nil {
+			if errors.Is(err, repositories.ErrNotFound) {
+				return ctx.Status(fiber.StatusNotFound).JSON(models.APIResponse{
+					Success: false,
+					Message: "Kode pesanan tidak ditemukan",
+				})
+			}
+			return ctx.Status(fiber.StatusInternalServerError).JSON(models.APIResponse{
+				Success: false,
+				Message: "Gagal memeriksa data pembayaran pesanan",
+				Error:   err.Error(),
+			})
+		}
+		if !strings.EqualFold(targetOrder.UserEmail, submitRefundInput.UserEmail) {
+			return ctx.Status(fiber.StatusUnauthorized).JSON(models.APIResponse{
+				Success: false,
+				Message: "Email tidak cocok dengan pemegang tiket ini",
+			})
+		}
+		if !models.IsEWalletPaymentMethod(targetOrder.PaymentMethod) || strings.TrimSpace(targetOrder.PaymentAccount) == "" {
+			return ctx.Status(fiber.StatusBadRequest).JSON(models.APIResponse{
+				Success: false,
+				Message: "Metode pembayaran awal tidak memiliki nomor rekening atau e-wallet otomatis. Silakan isi tujuan pengembalian dana secara manual.",
+			})
+		}
+		submitRefundInput.BankName = models.FormatPaymentMethodLabel(targetOrder.PaymentMethod)
+		submitRefundInput.AccountNumber = strings.TrimSpace(targetOrder.PaymentAccount)
+		submitRefundInput.AccountHolder = strings.TrimSpace(targetOrder.PaymentAccountHolder)
+		if submitRefundInput.AccountHolder == "" {
+			submitRefundInput.AccountHolder = strings.TrimSpace(targetOrder.UserName)
+		}
+	}
+
+	if submitRefundInput.BankName == "" || submitRefundInput.AccountNumber == "" || submitRefundInput.AccountHolder == "" {
 		return ctx.Status(fiber.StatusBadRequest).JSON(models.APIResponse{
 			Success: false,
 			Message: "Seluruh kolom formulir dan OTP wajib diisi",
@@ -255,10 +318,13 @@ func (c *RefundController) SubmitRefund(ctx *fiber.Ctx) error {
 		Success: true,
 		Message: "Pengajuan refund berhasil dikirim. Tim Finance akan meninjau dan memproses pengembalian dana Anda.",
 		Data: fiber.Map{
+			"id":            refundRecord.ID,
 			"orderCode":     refundRecord.OrderCode,
 			"status":        "PENDING",
 			"bankName":      submitRefundInput.BankName,
+			"accountNumber": submitRefundInput.AccountNumber,
 			"accountHolder": submitRefundInput.AccountHolder,
+			"refundAmount":  refundRecord.RefundAmount,
 		},
 	})
 }
@@ -399,7 +465,7 @@ func (c *RefundController) AdminUpdateRefundStatus(ctx *fiber.Ctx) error {
 
 // SubmitUserRefund godoc
 // @Summary Pengajuan refund langsung 1-klik oleh anggota terautentikasi
-// @Description Memungkinkan pengguna yang telah login mengajukan refund langsung dari dashboard tanpa verifikasi OTP email tambahan.
+// @Description Memungkinkan pengguna yang telah login mengajukan refund langsung dari dashboard tanpa verifikasi OTP email tambahan. Mendukung useOriginalPaymentMethod=true untuk order e-wallet dan otomatis menyimpan rekening terakhir ke profil pengguna.
 // @Tags User Profile
 // @Security BearerAuth
 // @Accept json
@@ -433,7 +499,7 @@ func (c *RefundController) SubmitUserRefund(ctx *fiber.Ctx) error {
 	input.AccountHolder = strings.TrimSpace(input.AccountHolder)
 	input.Reason = strings.TrimSpace(input.Reason)
 
-	if input.BankName == "" || input.AccountNumber == "" || input.AccountHolder == "" {
+	if !input.UseOriginalPaymentMethod && (input.BankName == "" || input.AccountNumber == "" || input.AccountHolder == "") {
 		return utils.ResponseBadRequest(ctx, "Nama bank, nomor rekening, dan nama pemilik rekening wajib diisi")
 	}
 
@@ -466,6 +532,18 @@ func (c *RefundController) SubmitUserRefund(ctx *fiber.Ctx) error {
 			Success: false,
 			Message: errMsg,
 		})
+	}
+
+	if input.UseOriginalPaymentMethod {
+		if !models.IsEWalletPaymentMethod(targetOrder.PaymentMethod) || strings.TrimSpace(targetOrder.PaymentAccount) == "" {
+			return utils.ResponseBadRequest(ctx, "Metode pembayaran awal tidak memiliki nomor rekening atau e-wallet otomatis. Silakan isi tujuan pengembalian dana secara manual.")
+		}
+		input.BankName = models.FormatPaymentMethodLabel(targetOrder.PaymentMethod)
+		input.AccountNumber = strings.TrimSpace(targetOrder.PaymentAccount)
+		input.AccountHolder = strings.TrimSpace(targetOrder.PaymentAccountHolder)
+		if input.AccountHolder == "" {
+			input.AccountHolder = strings.TrimSpace(targetOrder.UserName)
+		}
 	}
 
 	refundRecord, err := c.repo.SubmitDirectUserRefund(ctx.Context(), targetOrder, &input)

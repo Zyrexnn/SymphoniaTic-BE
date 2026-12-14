@@ -36,7 +36,7 @@ func GetUserOrders(ctx *fiber.Ctx) error {
 		       COALESCE(e.open_gate, ''), COALESCE(e.time, ''), COALESCE(e.address, ''),
 		       o.category_name, o.quantity, o.total_price, COALESCE(o.promo_code, ''), COALESCE(o.discount_amount, 0), o.user_name, o.user_email, o.qr_code, COALESCE(o.seat_numbers, ''),
 		       COALESCE(o.attendee_names, ''), COALESCE(o.checked_in_seats, ''), o.status,
-		       COALESCE(o.payment_method, 'SANDBOX_PAYMENT'), o.created_at
+		       COALESCE(o.payment_method, 'SANDBOX_PAYMENT'), COALESCE(o.payment_account, ''), COALESCE(o.payment_account_holder, ''), o.created_at
 		FROM orders o
 		LEFT JOIN events e ON o.event_id = e.id
 		WHERE (o.user_id = $1 OR LOWER(o.user_email) = LOWER($2))
@@ -64,7 +64,7 @@ func GetUserOrders(ctx *fiber.Ctx) error {
 			&orderRecord.OpenGate, &orderRecord.EventTime, &orderRecord.VenueAddress,
 			&orderRecord.CategoryName, &orderRecord.Quantity, &orderRecord.TotalPrice, &orderRecord.PromoCode, &orderRecord.DiscountAmount, &orderRecord.UserName, &orderRecord.UserEmail, &orderRecord.QRCode, &orderRecord.SeatNumbers,
 			&orderRecord.AttendeeNames, &orderRecord.CheckedInSeats, &orderRecord.Status,
-			&orderRecord.PaymentMethod, &orderRecord.CreatedAt,
+			&orderRecord.PaymentMethod, &orderRecord.PaymentAccount, &orderRecord.PaymentAccountHolder, &orderRecord.CreatedAt,
 		)
 		if rowScanErr != nil {
 			continue
@@ -102,7 +102,7 @@ func GetUserOrderByCode(ctx *fiber.Ctx) error {
 		       COALESCE(e.open_gate, ''), COALESCE(e.time, ''), COALESCE(e.address, ''),
 		       o.category_name, o.quantity, o.total_price, COALESCE(o.promo_code, ''), COALESCE(o.discount_amount, 0), o.user_name, o.user_email, o.qr_code, COALESCE(o.seat_numbers, ''),
 		       COALESCE(o.attendee_names, ''), COALESCE(o.checked_in_seats, ''), o.status,
-		       COALESCE(o.payment_method, 'SANDBOX_PAYMENT'), o.created_at
+		       COALESCE(o.payment_method, 'SANDBOX_PAYMENT'), COALESCE(o.payment_account, ''), COALESCE(o.payment_account_holder, ''), o.created_at
 		FROM orders o
 		LEFT JOIN events e ON o.event_id = e.id
 		WHERE LOWER(o.order_code) = LOWER($1) AND (o.user_id = $2 OR LOWER(o.user_email) = LOWER($3))
@@ -111,7 +111,7 @@ func GetUserOrderByCode(ctx *fiber.Ctx) error {
 		&orderRecord.OpenGate, &orderRecord.EventTime, &orderRecord.VenueAddress,
 		&orderRecord.CategoryName, &orderRecord.Quantity, &orderRecord.TotalPrice, &orderRecord.PromoCode, &orderRecord.DiscountAmount, &orderRecord.UserName, &orderRecord.UserEmail, &orderRecord.QRCode, &orderRecord.SeatNumbers,
 		&orderRecord.AttendeeNames, &orderRecord.CheckedInSeats, &orderRecord.Status,
-		&orderRecord.PaymentMethod, &orderRecord.CreatedAt,
+		&orderRecord.PaymentMethod, &orderRecord.PaymentAccount, &orderRecord.PaymentAccountHolder, &orderRecord.CreatedAt,
 	)
 
 	if err != nil {
@@ -169,11 +169,15 @@ func UpdateUserProfile(ctx *fiber.Ctx) error {
 
 	var updatedUserProfile models.UserRecord
 	_ = database.DB.QueryRow(`
-		SELECT id, email, name, phone, role, is_verified, created_at, updated_at
+		SELECT id, email, name, phone, role, is_verified,
+		       COALESCE(default_refund_bank, ''), COALESCE(default_refund_account, ''), COALESCE(default_refund_holder, ''),
+		       created_at, updated_at
 		FROM users WHERE id = $1
 	`, authenticatedUserID).Scan(
 		&updatedUserProfile.ID, &updatedUserProfile.Email, &updatedUserProfile.Name, &updatedUserProfile.Phone,
-		&updatedUserProfile.Role, &updatedUserProfile.IsVerified, &updatedUserProfile.CreatedAt, &updatedUserProfile.UpdatedAt,
+		&updatedUserProfile.Role, &updatedUserProfile.IsVerified,
+		&updatedUserProfile.DefaultRefundBank, &updatedUserProfile.DefaultRefundAccount, &updatedUserProfile.DefaultRefundHolder,
+		&updatedUserProfile.CreatedAt, &updatedUserProfile.UpdatedAt,
 	)
 
 	return utils.ResponseOK(ctx, "Profil berhasil diperbarui.", updatedUserProfile)

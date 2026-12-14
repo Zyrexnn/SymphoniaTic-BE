@@ -473,6 +473,15 @@ func (r *refundRepository) SubmitDirectUserRefund(ctx context.Context, order *mo
 		return nil, fmt.Errorf("gagal memperbarui status pesanan menjadi REFUND_REQUESTED: %w", err)
 	}
 
+	if strings.TrimSpace(order.UserID) != "" {
+		// Simpan rekening tujuan refund terakhir anggota agar pengajuan berikutnya otomatis terisi.
+		_, _ = tx.ExecContext(ctx, `
+			UPDATE users
+			SET default_refund_bank = $1, default_refund_account = $2, default_refund_holder = $3, updated_at = NOW()
+			WHERE id = $4
+		`, input.BankName, input.AccountNumber, input.AccountHolder, order.UserID)
+	}
+
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("gagal konfirmasi transaksi pengajuan refund anggota: %w", err)
 	}
@@ -517,7 +526,7 @@ func (r *refundRepository) BatchRefundByEventID(ctx context.Context, eventID str
 	}
 
 	rows, err := tx.QueryContext(ctx, `
-		SELECT id, order_code, user_email, user_name, total_price, status, COALESCE(checked_in_seats, '')
+		SELECT id, order_code, user_email, user_name, category_name, quantity, total_price, status, COALESCE(checked_in_seats, '')
 		FROM orders
 		WHERE event_id = $1
 		FOR UPDATE
@@ -532,6 +541,8 @@ func (r *refundRepository) BatchRefundByEventID(ctx context.Context, eventID str
 		orderCode      string
 		userEmail      string
 		userName       string
+		categoryName   string
+		quantity       int
 		totalPrice     float64
 		status         string
 		checkedInSeats string
@@ -540,7 +551,7 @@ func (r *refundRepository) BatchRefundByEventID(ctx context.Context, eventID str
 	var candidates []orderCandidate
 	for rows.Next() {
 		var c orderCandidate
-		if err := rows.Scan(&c.id, &c.orderCode, &c.userEmail, &c.userName, &c.totalPrice, &c.status, &c.checkedInSeats); err != nil {
+		if err := rows.Scan(&c.id, &c.orderCode, &c.userEmail, &c.userName, &c.categoryName, &c.quantity, &c.totalPrice, &c.status, &c.checkedInSeats); err != nil {
 			return nil, nil, fmt.Errorf("gagal membaca data pesanan: %w", err)
 		}
 		candidates = append(candidates, c)
@@ -560,11 +571,21 @@ func (r *refundRepository) BatchRefundByEventID(ctx context.Context, eventID str
 			continue
 		}
 
-		var existingID string
-		err := tx.QueryRowContext(ctx, "SELECT id FROM refund_requests WHERE order_id = $1 LIMIT 1", c.id).Scan(&existingID)
-		if err == nil && existingID != "" {
+		// Lewati hanya jika sudah ada pengajuan refund yang masih berjalan atau sudah disetujui/selesai.
+		// Pengajuan lama berstatus REJECTED atau OTP_SENT tidak menghalangi batch refund pembatalan konser.
+		var activeRefundID string
+		err := tx.QueryRowContext(ctx, `
+			SELECT id FROM refund_requests
+			WHERE order_id = $1 AND UPPER(status) IN ('PENDING', 'APPROVED', 'COMPLETED')
+			LIMIT 1
+		`, c.id).Scan(&activeRefundID)
+		if err == nil && activeRefundID != "" {
 			result.SkippedCount++
 			continue
+		}
+
+		if _, err := tx.ExecContext(ctx, "DELETE FROM refund_requests WHERE order_id = $1 AND UPPER(status) = 'OTP_SENT'", c.id); err != nil {
+			return nil, nil, fmt.Errorf("gagal membersihkan OTP refund tertunda untuk %s: %w", c.orderCode, err)
 		}
 
 		refundID := "ref-" + uuid.NewString()[:8]
@@ -579,6 +600,14 @@ func (r *refundRepository) BatchRefundByEventID(ctx context.Context, eventID str
 
 		if _, err := tx.ExecContext(ctx, "UPDATE orders SET status = 'REFUNDED' WHERE id = $1", c.id); err != nil {
 			return nil, nil, fmt.Errorf("gagal memperbarui status order %s menjadi REFUNDED: %w", c.orderCode, err)
+		}
+
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE ticket_categories
+			SET remaining_quota = remaining_quota + $1
+			WHERE event_id = $2 AND name = $3
+		`, c.quantity, eventID, c.categoryName); err != nil {
+			return nil, nil, fmt.Errorf("gagal mengembalikan kuota tiket order %s: %w", c.orderCode, err)
 		}
 
 		if _, err := tx.ExecContext(ctx, "UPDATE seats SET status = 'AVAILABLE', order_id = NULL WHERE order_id = $1", c.id); err != nil {

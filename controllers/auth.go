@@ -259,9 +259,15 @@ func PasswordLogin(ctx *fiber.Ctx) error {
 	var storedPasswordHash string
 
 	err := database.DB.QueryRow(`
-		SELECT id, email, name, phone, password_hash, role, is_verified, created_at, updated_at
+		SELECT id, email, name, phone, password_hash, role, is_verified,
+		       COALESCE(default_refund_bank, ''), COALESCE(default_refund_account, ''), COALESCE(default_refund_holder, ''),
+		       created_at, updated_at
 		FROM users WHERE email = $1
-	`, loginReq.Email).Scan(&userAccount.ID, &userAccount.Email, &userAccount.Name, &userAccount.Phone, &storedPasswordHash, &userAccount.Role, &userAccount.IsVerified, &userAccount.CreatedAt, &userAccount.UpdatedAt)
+	`, loginReq.Email).Scan(
+		&userAccount.ID, &userAccount.Email, &userAccount.Name, &userAccount.Phone, &storedPasswordHash, &userAccount.Role, &userAccount.IsVerified,
+		&userAccount.DefaultRefundBank, &userAccount.DefaultRefundAccount, &userAccount.DefaultRefundHolder,
+		&userAccount.CreatedAt, &userAccount.UpdatedAt,
+	)
 
 	if err == sql.ErrNoRows {
 		return utils.ResponseUnauthorized(ctx, "Email atau password yang Anda masukkan salah.")
@@ -337,9 +343,15 @@ func VerifyLoginOTP(ctx *fiber.Ctx) error {
 
 	var userAccount models.UserRecord
 	err = database.DB.QueryRow(`
-		SELECT id, email, name, phone, role, is_verified, created_at, updated_at
+		SELECT id, email, name, phone, role, is_verified,
+		       COALESCE(default_refund_bank, ''), COALESCE(default_refund_account, ''), COALESCE(default_refund_holder, ''),
+		       created_at, updated_at
 		FROM users WHERE email = $1
-	`, loginVerifyReq.Email).Scan(&userAccount.ID, &userAccount.Email, &userAccount.Name, &userAccount.Phone, &userAccount.Role, &userAccount.IsVerified, &userAccount.CreatedAt, &userAccount.UpdatedAt)
+	`, loginVerifyReq.Email).Scan(
+		&userAccount.ID, &userAccount.Email, &userAccount.Name, &userAccount.Phone, &userAccount.Role, &userAccount.IsVerified,
+		&userAccount.DefaultRefundBank, &userAccount.DefaultRefundAccount, &userAccount.DefaultRefundHolder,
+		&userAccount.CreatedAt, &userAccount.UpdatedAt,
+	)
 
 	if err != nil {
 		return utils.ResponseNotFound(ctx, "Data akun tidak ditemukan.")
@@ -496,9 +508,15 @@ func GetMyProfile(ctx *fiber.Ctx) error {
 
 	var userAccount models.UserRecord
 	err := database.DB.QueryRow(`
-		SELECT id, email, name, phone, role, is_verified, created_at, updated_at
+		SELECT id, email, name, phone, role, is_verified,
+		       COALESCE(default_refund_bank, ''), COALESCE(default_refund_account, ''), COALESCE(default_refund_holder, ''),
+		       created_at, updated_at
 		FROM users WHERE id = $1
-	`, authenticatedUserID).Scan(&userAccount.ID, &userAccount.Email, &userAccount.Name, &userAccount.Phone, &userAccount.Role, &userAccount.IsVerified, &userAccount.CreatedAt, &userAccount.UpdatedAt)
+	`, authenticatedUserID).Scan(
+		&userAccount.ID, &userAccount.Email, &userAccount.Name, &userAccount.Phone, &userAccount.Role, &userAccount.IsVerified,
+		&userAccount.DefaultRefundBank, &userAccount.DefaultRefundAccount, &userAccount.DefaultRefundHolder,
+		&userAccount.CreatedAt, &userAccount.UpdatedAt,
+	)
 
 	if err != nil {
 		return utils.ResponseNotFound(ctx, "Data profil pengguna tidak ditemukan.")
