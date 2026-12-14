@@ -126,6 +126,8 @@ func initSchema() {
 	ALTER TABLE orders ADD COLUMN IF NOT EXISTS checked_in_seats VARCHAR(255) DEFAULT '';
 	ALTER TABLE orders ADD COLUMN IF NOT EXISTS seat_checkins TEXT DEFAULT '';
 	ALTER TABLE orders ADD COLUMN IF NOT EXISTS checked_in_at TIMESTAMP WITH TIME ZONE DEFAULT NULL;
+	ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_account VARCHAR(100) DEFAULT '';
+	ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_account_holder VARCHAR(255) DEFAULT '';
 	CREATE INDEX IF NOT EXISTS idx_orders_user_id ON orders(user_id);
 	CREATE INDEX IF NOT EXISTS idx_orders_event_id ON orders(event_id);
 	CREATE INDEX IF NOT EXISTS idx_orders_user_email_lower ON orders(LOWER(user_email));
@@ -193,6 +195,9 @@ func initSchema() {
 
 	ALTER TABLE users ADD COLUMN IF NOT EXISTS email_promo_opt_out BOOLEAN NOT NULL DEFAULT FALSE;
 	ALTER TABLE users ADD COLUMN IF NOT EXISTS unsubscribe_token VARCHAR(64) DEFAULT '';
+	ALTER TABLE users ADD COLUMN IF NOT EXISTS default_refund_bank VARCHAR(100) DEFAULT '';
+	ALTER TABLE users ADD COLUMN IF NOT EXISTS default_refund_account VARCHAR(100) DEFAULT '';
+	ALTER TABLE users ADD COLUMN IF NOT EXISTS default_refund_holder VARCHAR(255) DEFAULT '';
 
 	CREATE TABLE IF NOT EXISTS auth_otps (
 		id VARCHAR(64) PRIMARY KEY,

@@ -69,6 +69,8 @@ CREATE TABLE IF NOT EXISTS orders (
     checked_in_at TIMESTAMP WITH TIME ZONE DEFAULT NULL,
     status VARCHAR(50) NOT NULL DEFAULT 'ISSUED',
     payment_method VARCHAR(50) DEFAULT 'SANDBOX_PAYMENT',
+    payment_account VARCHAR(100) DEFAULT '',
+    payment_account_holder VARCHAR(255) DEFAULT '',
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -129,6 +131,9 @@ CREATE TABLE IF NOT EXISTS users (
     is_verified BOOLEAN DEFAULT TRUE,
     email_promo_opt_out BOOLEAN NOT NULL DEFAULT FALSE,
     unsubscribe_token VARCHAR(64) DEFAULT '',
+    default_refund_bank VARCHAR(100) DEFAULT '',
+    default_refund_account VARCHAR(100) DEFAULT '',
+    default_refund_holder VARCHAR(255) DEFAULT '',
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );

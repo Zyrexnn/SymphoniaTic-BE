@@ -88,14 +88,81 @@ type TicketItem struct {
 }
 
 type CreateOrderRequest struct {
-	EventID          string   `json:"eventId"`
-	TicketCategoryID string   `json:"ticketCategoryId"`
-	Quantity         int      `json:"quantity"`
-	UserName         string   `json:"userName"`
-	UserEmail        string   `json:"userEmail"`
-	PromoCode        string   `json:"promoCode,omitempty"`
-	SeatNumbers      []string `json:"seatNumbers,omitempty"`
-	AttendeeNames    []string `json:"attendeeNames,omitempty"`
+	EventID              string   `json:"eventId"`
+	TicketCategoryID     string   `json:"ticketCategoryId"`
+	Quantity             int      `json:"quantity"`
+	UserName             string   `json:"userName"`
+	UserEmail            string   `json:"userEmail"`
+	PromoCode            string   `json:"promoCode,omitempty"`
+	SeatNumbers          []string `json:"seatNumbers,omitempty"`
+	AttendeeNames        []string `json:"attendeeNames,omitempty"`
+	PaymentMethod        string   `json:"paymentMethod"`
+	PaymentAccount       string   `json:"paymentAccount,omitempty"`
+	PaymentAccountHolder string   `json:"paymentAccountHolder,omitempty"`
+}
+
+func IsValidPaymentMethod(method string) bool {
+	switch strings.ToUpper(strings.TrimSpace(method)) {
+	case "BCA_VA", "MANDIRI_VA", "BNI_VA", "BRI_VA", "GOPAY", "OVO", "DANA", "QRIS":
+		return true
+	default:
+		return false
+	}
+}
+
+func IsEWalletPaymentMethod(method string) bool {
+	switch strings.ToUpper(strings.TrimSpace(method)) {
+	case "GOPAY", "OVO", "DANA":
+		return true
+	default:
+		return false
+	}
+}
+
+func FormatPaymentMethodLabel(method string) string {
+	switch strings.ToUpper(strings.TrimSpace(method)) {
+	case "BCA_VA":
+		return "BCA Virtual Account"
+	case "MANDIRI_VA":
+		return "Mandiri Virtual Account"
+	case "BNI_VA":
+		return "BNI Virtual Account"
+	case "BRI_VA":
+		return "BRI Virtual Account"
+	case "GOPAY":
+		return "GoPay"
+	case "OVO":
+		return "OVO"
+	case "DANA":
+		return "DANA"
+	case "QRIS":
+		return "QRIS"
+	case "SANDBOX_PAYMENT", "":
+		return "Simulasi Pembayaran"
+	default:
+		return strings.TrimSpace(method)
+	}
+}
+
+func DefaultBankNameFromPaymentMethod(method string) string {
+	switch strings.ToUpper(strings.TrimSpace(method)) {
+	case "BCA_VA":
+		return "Bank BCA"
+	case "MANDIRI_VA":
+		return "Bank Mandiri"
+	case "BNI_VA":
+		return "Bank BNI"
+	case "BRI_VA":
+		return "Bank BRI"
+	case "GOPAY":
+		return "GoPay"
+	case "OVO":
+		return "OVO"
+	case "DANA":
+		return "DANA"
+	default:
+		return ""
+	}
 }
 
 type OrderRecord struct {
@@ -126,9 +193,11 @@ type OrderRecord struct {
 	CheckedInSeat     string       `json:"checkedInSeat,omitempty"`
 	CheckedInAttendee string       `json:"checkedInAttendee,omitempty"`
 	Tickets           []TicketItem `json:"tickets,omitempty"`
-	Status            string       `json:"status"`
-	PaymentMethod     string       `json:"paymentMethod"`
-	CreatedAt         time.Time    `json:"createdAt"`
+	Status               string       `json:"status"`
+	PaymentMethod        string       `json:"paymentMethod"`
+	PaymentAccount       string       `json:"paymentAccount,omitempty"`
+	PaymentAccountHolder string       `json:"paymentAccountHolder,omitempty"`
+	CreatedAt            time.Time    `json:"createdAt"`
 }
 
 type APIResponse struct {
@@ -298,20 +367,22 @@ type RequestRefundOTPInput struct {
 }
 
 type SubmitRefundInput struct {
-	OrderCode     string `json:"orderCode"`
-	UserEmail     string `json:"userEmail"`
-	OTPCode       string `json:"otpCode"`
-	BankName      string `json:"bankName"`
-	AccountNumber string `json:"accountNumber"`
-	AccountHolder string `json:"accountHolder"`
-	Reason        string `json:"reason"`
+	OrderCode                string `json:"orderCode"`
+	UserEmail                string `json:"userEmail"`
+	OTPCode                  string `json:"otpCode"`
+	BankName                 string `json:"bankName"`
+	AccountNumber            string `json:"accountNumber"`
+	AccountHolder            string `json:"accountHolder"`
+	Reason                   string `json:"reason"`
+	UseOriginalPaymentMethod bool   `json:"useOriginalPaymentMethod"`
 }
 
 type SubmitUserRefundInput struct {
-	BankName      string `json:"bankName"`
-	AccountNumber string `json:"accountNumber"`
-	AccountHolder string `json:"accountHolder"`
-	Reason        string `json:"reason"`
+	BankName                 string `json:"bankName"`
+	AccountNumber            string `json:"accountNumber"`
+	AccountHolder            string `json:"accountHolder"`
+	Reason                   string `json:"reason"`
+	UseOriginalPaymentMethod bool   `json:"useOriginalPaymentMethod"`
 }
 
 type Promotion struct {
@@ -419,14 +490,17 @@ type CheckRefundStatusRequest struct {
 // ─── USER & AUTHENTICATION MODELS ───
 
 type UserRecord struct {
-	ID        string    `json:"id"`
-	Email     string    `json:"email"`
-	Name      string    `json:"name"`
-	Phone     string    `json:"phone,omitempty"`
-	Role      string    `json:"role"`
-	IsVerified bool     `json:"isVerified"`
-	CreatedAt time.Time `json:"createdAt"`
-	UpdatedAt time.Time `json:"updatedAt"`
+	ID                   string    `json:"id"`
+	Email                string    `json:"email"`
+	Name                 string    `json:"name"`
+	Phone                string    `json:"phone,omitempty"`
+	Role                 string    `json:"role"`
+	IsVerified           bool      `json:"isVerified"`
+	DefaultRefundBank    string    `json:"defaultRefundBank,omitempty"`
+	DefaultRefundAccount string    `json:"defaultRefundAccount,omitempty"`
+	DefaultRefundHolder  string    `json:"defaultRefundHolder,omitempty"`
+	CreatedAt            time.Time `json:"createdAt"`
+	UpdatedAt            time.Time `json:"updatedAt"`
 }
 
 type AuthOTPRecord struct {
