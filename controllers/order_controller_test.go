@@ -57,6 +57,7 @@ func TestOrderController_CreateOrder(t *testing.T) {
 			UserEmail:        "budi@example.com",
 			TicketCategoryID: "cat-vip-01",
 			Quantity:         2,
+			PaymentMethod:    "BCA_VA",
 		}
 		bodyBytes, _ := json.Marshal(payload)
 
@@ -203,6 +204,146 @@ func TestOrderController_CreateOrder(t *testing.T) {
 
 		if resp.StatusCode != http.StatusBadRequest {
 			t.Fatalf("Status tidak sesuai: ekspektasi 400 Bad Request, dapat %d", resp.StatusCode)
+		}
+	})
+
+	t.Run("Sukses (201 Created) dengan metode GOPAY dan nomor HP valid", func(t *testing.T) {
+		var capturedReq *models.CreateOrderRequest
+		mockRepo := &repositories.MockOrderRepository{
+			CreateOrderFunc: func(ctx context.Context, req *models.CreateOrderRequest, authenticatedUserID string) (*models.OrderRecord, error) {
+				capturedReq = req
+				return &models.OrderRecord{
+					ID:                   "ord-gopay-01",
+					OrderCode:            "SYM-200001",
+					UserEmail:            req.UserEmail,
+					UserName:             req.UserName,
+					Quantity:             req.Quantity,
+					TotalPrice:           500000,
+					Status:               "ISSUED",
+					PaymentMethod:        req.PaymentMethod,
+					PaymentAccount:       req.PaymentAccount,
+					PaymentAccountHolder: req.PaymentAccountHolder,
+					CreatedAt:            time.Now(),
+				}, nil
+			},
+		}
+
+		app := setupOrderControllerTest(mockRepo)
+		payload := models.CreateOrderRequest{
+			UserName:         "Budi Santoso",
+			UserEmail:        "budi@example.com",
+			TicketCategoryID: "cat-vip-01",
+			Quantity:         1,
+			PaymentMethod:    "gopay",
+			PaymentAccount:   "0812-3456-7890",
+		}
+		bodyBytes, _ := json.Marshal(payload)
+
+		req := httptest.NewRequest("POST", "/api/v1/orders", bytes.NewBuffer(bodyBytes))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := app.Test(req, -1)
+		if err != nil {
+			t.Fatalf("Gagal mengirim HTTP request: %v", err)
+		}
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("Ekspektasi 201 Created, dapat %d", resp.StatusCode)
+		}
+		if capturedReq == nil {
+			t.Fatal("CreateOrder repo tidak terpanggil")
+		}
+		if capturedReq.PaymentMethod != "GOPAY" {
+			t.Fatalf("Ekspektasi PaymentMethod GOPAY, dapat %q", capturedReq.PaymentMethod)
+		}
+		if capturedReq.PaymentAccount != "081234567890" {
+			t.Fatalf("Ekspektasi PaymentAccount dinormalisasi jadi digit 081234567890, dapat %q", capturedReq.PaymentAccount)
+		}
+		if capturedReq.PaymentAccountHolder != "Budi Santoso" {
+			t.Fatalf("Ekspektasi PaymentAccountHolder fallback ke UserName, dapat %q", capturedReq.PaymentAccountHolder)
+		}
+	})
+
+	t.Run("Gagal (400 Bad Request) jika paymentMethod tidak valid", func(t *testing.T) {
+		mockRepo := &repositories.MockOrderRepository{}
+		app := setupOrderControllerTest(mockRepo)
+
+		payload := models.CreateOrderRequest{
+			UserName:         "Budi Santoso",
+			UserEmail:        "budi@example.com",
+			TicketCategoryID: "cat-vip-01",
+			Quantity:         1,
+			PaymentMethod:    "CRYPTO_COIN",
+		}
+		bodyBytes, _ := json.Marshal(payload)
+
+		req := httptest.NewRequest("POST", "/api/v1/orders", bytes.NewBuffer(bodyBytes))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := app.Test(req, -1)
+		if err != nil {
+			t.Fatalf("Gagal mengirim HTTP request: %v", err)
+		}
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("Ekspektasi 400 Bad Request, dapat %d", resp.StatusCode)
+		}
+	})
+
+	t.Run("Gagal (400 Bad Request) jika paymentMethod GOPAY tanpa nomor HP valid", func(t *testing.T) {
+		mockRepo := &repositories.MockOrderRepository{}
+		app := setupOrderControllerTest(mockRepo)
+
+		payload := models.CreateOrderRequest{
+			UserName:         "Budi Santoso",
+			UserEmail:        "budi@example.com",
+			TicketCategoryID: "cat-vip-01",
+			Quantity:         1,
+			PaymentMethod:    "GOPAY",
+			PaymentAccount:   "",
+		}
+		bodyBytes, _ := json.Marshal(payload)
+
+		req := httptest.NewRequest("POST", "/api/v1/orders", bytes.NewBuffer(bodyBytes))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := app.Test(req, -1)
+		if err != nil {
+			t.Fatalf("Gagal mengirim HTTP request: %v", err)
+		}
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("Ekspektasi 400 Bad Request, dapat %d", resp.StatusCode)
+		}
+	})
+
+	t.Run("Gagal (400 Bad Request) jika paymentMethod kosong atau nomor HP terlalu pendek", func(t *testing.T) {
+		mockRepo := &repositories.MockOrderRepository{}
+		app := setupOrderControllerTest(mockRepo)
+
+		cases := []models.CreateOrderRequest{
+			{
+				UserName:         "Budi Santoso",
+				UserEmail:        "budi@example.com",
+				TicketCategoryID: "cat-vip-01",
+				Quantity:         1,
+				PaymentMethod:    "",
+			},
+			{
+				UserName:         "Budi Santoso",
+				UserEmail:        "budi@example.com",
+				TicketCategoryID: "cat-vip-01",
+				Quantity:         1,
+				PaymentMethod:    "OVO",
+				PaymentAccount:   "08123",
+			},
+		}
+
+		for _, payload := range cases {
+			bodyBytes, _ := json.Marshal(payload)
+			req := httptest.NewRequest("POST", "/api/v1/orders", bytes.NewBuffer(bodyBytes))
+			req.Header.Set("Content-Type", "application/json")
+			resp, err := app.Test(req, -1)
+			if err != nil {
+				t.Fatalf("Gagal mengirim HTTP request: %v", err)
+			}
+			if resp.StatusCode != http.StatusBadRequest {
+				t.Fatalf("Ekspektasi 400 Bad Request untuk payload %+v, dapat %d", payload, resp.StatusCode)
+			}
 		}
 	})
 }
@@ -770,6 +911,7 @@ func TestOrderController_CreateOrderSeatErrors(t *testing.T) {
 			UserName:         "Budi",
 			UserEmail:        "budi@example.com",
 			SeatNumbers:      []string{"A-1"},
+			PaymentMethod:    "BCA_VA",
 		}
 		bodyBytes, _ := json.Marshal(payload)
 		req := httptest.NewRequest("POST", "/api/v1/orders", bytes.NewBuffer(bodyBytes))
@@ -797,6 +939,7 @@ func TestOrderController_CreateOrderSeatErrors(t *testing.T) {
 			UserName:         "Budi",
 			UserEmail:        "budi@example.com",
 			SeatNumbers:      []string{"A-1"},
+			PaymentMethod:    "BCA_VA",
 		}
 		bodyBytes, _ := json.Marshal(payload)
 		req := httptest.NewRequest("POST", "/api/v1/orders", bytes.NewBuffer(bodyBytes))
@@ -922,6 +1065,7 @@ func TestOrderController_GuestTicketLimitsAndPromo(t *testing.T) {
 			TicketCategoryID: "cat-1",
 			Quantity:         1,
 			PromoCode:        "SYMPHONIA10",
+			PaymentMethod:    "BCA_VA",
 		}
 		bodyBytes, _ := json.Marshal(payload)
 
@@ -961,6 +1105,7 @@ func TestOrderController_GuestTicketLimitsAndPromo(t *testing.T) {
 			TicketCategoryID: "cat-1",
 			Quantity:         2,
 			PromoCode:        "PUBLIK25K",
+			PaymentMethod:    "BCA_VA",
 		}
 		bodyBytes, _ := json.Marshal(payload)
 
@@ -1003,6 +1148,7 @@ func TestOrderController_GuestTicketLimitsAndPromo(t *testing.T) {
 			TicketCategoryID: "cat-1",
 			Quantity:         4,
 			PromoCode:        "harmony50k",
+			PaymentMethod:    "BCA_VA",
 		}
 		bodyBytes, _ := json.Marshal(payload)
 
@@ -1035,6 +1181,7 @@ func TestOrderController_GuestTicketLimitsAndPromo(t *testing.T) {
 			TicketCategoryID: "cat-1",
 			Quantity:         2,
 			PromoCode:        "SYMPHONIA10",
+			PaymentMethod:    "BCA_VA",
 		}
 		bodyBytes, _ := json.Marshal(payload)
 

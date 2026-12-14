@@ -177,6 +177,7 @@ func TestLifecycleBroadcastE2E(t *testing.T) {
 		Quantity:         1,
 		UserName:         "Budi",
 		UserEmail:        "budi@example.com",
+		PaymentMethod:    "BCA_VA",
 	})
 	req3 := httptest.NewRequest(http.MethodPost, "/api/v1/orders", bytes.NewBuffer(orderBody))
 	req3.Header.Set("Content-Type", "application/json")

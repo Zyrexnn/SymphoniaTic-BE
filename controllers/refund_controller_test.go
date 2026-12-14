@@ -999,3 +999,272 @@ func TestRefundController_AdminBatchRefundByEvent(t *testing.T) {
 		}
 	})
 }
+
+func TestRefundController_SmartRefundPaymentMethod(t *testing.T) {
+	t.Setenv("JWT_SECRET", "symphoniatic-test-jwt-secret-key-min-32")
+	memberToken, err := utils.GenerateUserToken("usr-201", "member@example.com", "USER")
+	if err != nil {
+		t.Fatalf("Gagal membuat token member: %v", err)
+	}
+
+	t.Run("RequestRefundOTP mengembalikan metadata metode pembayaran awal E-Wallet", func(t *testing.T) {
+		mockOrderRepo := &repositories.MockOrderRepository{
+			GetOrderByCodeFunc: func(ctx context.Context, code string) (*models.OrderRecord, error) {
+				return &models.OrderRecord{
+					ID:                   "ord-ewallet-1",
+					OrderCode:            "SYM-EW001",
+					UserEmail:            "guest@example.com",
+					UserName:             "Budi Santoso",
+					TotalPrice:           450000,
+					Status:               "ISSUED",
+					PaymentMethod:        "GOPAY",
+					PaymentAccount:       "081234567890",
+					PaymentAccountHolder: "Budi Santoso",
+				}, nil
+			},
+		}
+		mockRefundRepo := &repositories.MockRefundRepository{
+			RequestRefundOTPFunc: func(ctx context.Context, orderCode, userEmail, otpCode string, expiresAt time.Time, refundAmount float64, orderID string) error {
+				return nil
+			},
+		}
+
+		app := setupRefundControllerTest(mockRefundRepo, mockOrderRepo)
+		bodyBytes, _ := json.Marshal(models.RequestRefundOTPInput{
+			OrderCode: "SYM-EW001",
+			UserEmail: "guest@example.com",
+		})
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/refunds/request-otp", bytes.NewBuffer(bodyBytes))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := app.Test(req, -1)
+		if err != nil {
+			t.Fatalf("Gagal mengirim request: %v", err)
+		}
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("Ekspektasi 200 OK, dapat %d", resp.StatusCode)
+		}
+
+		var apiResp models.APIResponse
+		if err := json.NewDecoder(resp.Body).Decode(&apiResp); err != nil {
+			t.Fatalf("Gagal decode response: %v", err)
+		}
+		dataMap, ok := apiResp.Data.(map[string]interface{})
+		if !ok {
+			t.Fatalf("Data response bukan map: %#v", apiResp.Data)
+		}
+		if dataMap["paymentMethod"] != "GOPAY" {
+			t.Fatalf("Ekspektasi paymentMethod GOPAY, dapat %v", dataMap["paymentMethod"])
+		}
+		if dataMap["paymentAccount"] != "081234567890" {
+			t.Fatalf("Ekspektasi paymentAccount 081234567890, dapat %v", dataMap["paymentAccount"])
+		}
+		if dataMap["canAutoFillFromPayment"] != true {
+			t.Fatalf("Ekspektasi canAutoFillFromPayment true, dapat %v", dataMap["canAutoFillFromPayment"])
+		}
+	})
+
+	t.Run("SubmitUserRefund sukses 1-klik dengan useOriginalPaymentMethod=true untuk order GOPAY", func(t *testing.T) {
+		var capturedInput *models.SubmitUserRefundInput
+		mockOrderRepo := &repositories.MockOrderRepository{
+			GetOrderByCodeFunc: func(ctx context.Context, code string) (*models.OrderRecord, error) {
+				return &models.OrderRecord{
+					ID:                   "ord-ewallet-2",
+					OrderCode:            "SYM-EW002",
+					UserID:               "usr-201",
+					UserEmail:            "member@example.com",
+					UserName:             "Anggota Simfoni",
+					TotalPrice:           500000,
+					Status:               "ISSUED",
+					PaymentMethod:        "GOPAY",
+					PaymentAccount:       "081299998888",
+					PaymentAccountHolder: "Anggota Simfoni",
+				}, nil
+			},
+		}
+		mockRefundRepo := &repositories.MockRefundRepository{
+			SubmitDirectUserRefundFunc: func(ctx context.Context, order *models.OrderRecord, input *models.SubmitUserRefundInput) (*models.RefundRequestRecord, error) {
+				capturedInput = input
+				return &models.RefundRequestRecord{
+					ID:            "rf-ew-1",
+					OrderCode:     order.OrderCode,
+					BankName:      input.BankName,
+					AccountNumber: input.AccountNumber,
+					AccountHolder: input.AccountHolder,
+					Status:        "PENDING",
+				}, nil
+			},
+		}
+
+		app := setupRefundControllerTest(mockRefundRepo, mockOrderRepo)
+		bodyBytes, _ := json.Marshal(models.SubmitUserRefundInput{
+			UseOriginalPaymentMethod: true,
+			Reason:                   "Jadwal bentrok",
+		})
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/user/orders/SYM-EW002/refund", bytes.NewBuffer(bodyBytes))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+memberToken)
+		resp, err := app.Test(req, -1)
+		if err != nil {
+			t.Fatalf("Gagal mengirim request: %v", err)
+		}
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("Ekspektasi 201 Created, dapat %d", resp.StatusCode)
+		}
+		if capturedInput == nil || capturedInput.BankName != "GoPay" || capturedInput.AccountNumber != "081299998888" || capturedInput.AccountHolder != "Anggota Simfoni" {
+			t.Fatalf("Data tujuan refund tidak terisi dari metode bayar awal: %+v", capturedInput)
+		}
+	})
+
+	t.Run("SubmitUserRefund gagal (400) dengan useOriginalPaymentMethod=true untuk order BCA_VA tanpa paymentAccount", func(t *testing.T) {
+		mockOrderRepo := &repositories.MockOrderRepository{
+			GetOrderByCodeFunc: func(ctx context.Context, code string) (*models.OrderRecord, error) {
+				return &models.OrderRecord{
+					ID:            "ord-va-1",
+					OrderCode:     "SYM-VA001",
+					UserID:        "usr-201",
+					UserEmail:     "member@example.com",
+					UserName:      "Anggota Simfoni",
+					TotalPrice:    500000,
+					Status:        "ISSUED",
+					PaymentMethod: "BCA_VA",
+				}, nil
+			},
+		}
+		app := setupRefundControllerTest(&repositories.MockRefundRepository{}, mockOrderRepo)
+		bodyBytes, _ := json.Marshal(models.SubmitUserRefundInput{
+			UseOriginalPaymentMethod: true,
+		})
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/user/orders/SYM-VA001/refund", bytes.NewBuffer(bodyBytes))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+memberToken)
+		resp, _ := app.Test(req, -1)
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("Ekspektasi 400 Bad Request, dapat %d", resp.StatusCode)
+		}
+	})
+
+	t.Run("SubmitRefund guest memakai input manual saat useOriginalPaymentMethod=false meski order GOPAY", func(t *testing.T) {
+		var capturedInput *models.SubmitRefundInput
+		mockOrderRepo := &repositories.MockOrderRepository{
+			GetOrderByCodeFunc: func(ctx context.Context, code string) (*models.OrderRecord, error) {
+				return &models.OrderRecord{
+					ID:                   "ord-ewallet-3",
+					OrderCode:            "SYM-EW003",
+					UserEmail:            "guest@example.com",
+					UserName:             "Budi",
+					Status:               "ISSUED",
+					PaymentMethod:        "GOPAY",
+					PaymentAccount:       "081234567890",
+					PaymentAccountHolder: "Budi",
+				}, nil
+			},
+		}
+		mockRefundRepo := &repositories.MockRefundRepository{
+			SubmitRefundFunc: func(ctx context.Context, input *models.SubmitRefundInput) (*models.RefundRequestRecord, error) {
+				capturedInput = input
+				return &models.RefundRequestRecord{
+					ID:            "rf-manual-1",
+					OrderCode:     input.OrderCode,
+					BankName:      input.BankName,
+					AccountNumber: input.AccountNumber,
+					AccountHolder: input.AccountHolder,
+					Status:        "PENDING",
+				}, nil
+			},
+		}
+		app := setupRefundControllerTest(mockRefundRepo, mockOrderRepo)
+		bodyBytes, _ := json.Marshal(models.SubmitRefundInput{
+			OrderCode:                "SYM-EW003",
+			UserEmail:                "guest@example.com",
+			OTPCode:                  "123456",
+			BankName:                 "Bank BCA",
+			AccountNumber:            "9876543210",
+			AccountHolder:            "Siti Aminah",
+			UseOriginalPaymentMethod: false,
+		})
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/refunds/submit", bytes.NewBuffer(bodyBytes))
+		req.Header.Set("Content-Type", "application/json")
+		resp, _ := app.Test(req, -1)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("Ekspektasi 200 OK, dapat %d", resp.StatusCode)
+		}
+		if capturedInput == nil || capturedInput.BankName != "Bank BCA" || capturedInput.AccountNumber != "9876543210" || capturedInput.AccountHolder != "Siti Aminah" {
+			t.Fatalf("Input manual tidak boleh tertimpa metode bayar awal: %+v", capturedInput)
+		}
+	})
+
+	t.Run("SubmitRefund guest sukses dengan useOriginalPaymentMethod=true untuk order GOPAY", func(t *testing.T) {
+		var capturedInput *models.SubmitRefundInput
+		mockOrderRepo := &repositories.MockOrderRepository{
+			GetOrderByCodeFunc: func(ctx context.Context, code string) (*models.OrderRecord, error) {
+				return &models.OrderRecord{
+					ID:                   "ord-ewallet-4",
+					OrderCode:            "SYM-EW004",
+					UserEmail:            "guest@example.com",
+					UserName:             "Budi",
+					Status:               "ISSUED",
+					PaymentMethod:        "GOPAY",
+					PaymentAccount:       "081234567890",
+					PaymentAccountHolder: "Budi",
+				}, nil
+			},
+		}
+		mockRefundRepo := &repositories.MockRefundRepository{
+			SubmitRefundFunc: func(ctx context.Context, input *models.SubmitRefundInput) (*models.RefundRequestRecord, error) {
+				capturedInput = input
+				return &models.RefundRequestRecord{
+					ID:            "rf-guest-auto",
+					OrderCode:     input.OrderCode,
+					BankName:      input.BankName,
+					AccountNumber: input.AccountNumber,
+					AccountHolder: input.AccountHolder,
+					RefundAmount:  450000,
+					Status:        "PENDING",
+				}, nil
+			},
+		}
+		app := setupRefundControllerTest(mockRefundRepo, mockOrderRepo)
+		bodyBytes, _ := json.Marshal(models.SubmitRefundInput{
+			OrderCode:                "SYM-EW004",
+			UserEmail:                "guest@example.com",
+			OTPCode:                  "123456",
+			UseOriginalPaymentMethod: true,
+		})
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/refunds/submit", bytes.NewBuffer(bodyBytes))
+		req.Header.Set("Content-Type", "application/json")
+		resp, _ := app.Test(req, -1)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("Ekspektasi 200 OK, dapat %d", resp.StatusCode)
+		}
+		if capturedInput == nil || capturedInput.BankName != "GoPay" || capturedInput.AccountNumber != "081234567890" || capturedInput.AccountHolder != "Budi" {
+			t.Fatalf("Data tujuan refund guest tidak terisi dari metode bayar awal: %+v", capturedInput)
+		}
+	})
+
+	t.Run("SubmitRefund guest ditolak (401) jika email tidak cocok saat useOriginalPaymentMethod=true", func(t *testing.T) {
+		mockOrderRepo := &repositories.MockOrderRepository{
+			GetOrderByCodeFunc: func(ctx context.Context, code string) (*models.OrderRecord, error) {
+				return &models.OrderRecord{
+					ID:            "ord-va-sec",
+					OrderCode:     "SYM-SEC01",
+					UserEmail:     "pemilik@example.com",
+					Status:        "ISSUED",
+					PaymentMethod: "BCA_VA",
+				}, nil
+			},
+		}
+		app := setupRefundControllerTest(&repositories.MockRefundRepository{}, mockOrderRepo)
+		bodyBytes, _ := json.Marshal(models.SubmitRefundInput{
+			OrderCode:                "SYM-SEC01",
+			UserEmail:                "oranglain@example.com",
+			OTPCode:                  "123456",
+			UseOriginalPaymentMethod: true,
+		})
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/refunds/submit", bytes.NewBuffer(bodyBytes))
+		req.Header.Set("Content-Type", "application/json")
+		resp, _ := app.Test(req, -1)
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("Ekspektasi 401 Unauthorized untuk email tidak cocok, dapat %d", resp.StatusCode)
+		}
+	})
+}

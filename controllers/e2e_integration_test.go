@@ -149,11 +149,13 @@ func TestE2ECompleteUserFlow(t *testing.T) {
 		t.Fatalf("PasswordLogin failed with status %d", respLogin.StatusCode)
 	}
 
-	// 6. Test Autofill Checkout (POST /orders with Bearer token, omitting name/email)
+	// 6. Test Autofill Checkout (POST /orders with Bearer token, omitting name/email) using GOPAY
 	orderBody, _ := json.Marshal(map[string]interface{}{
 		"eventId":          "evt-1",
 		"ticketCategoryId": "c1-vip",
 		"quantity":         2,
+		"paymentMethod":    "GOPAY",
+		"paymentAccount":   "081234567890",
 	})
 	reqOrder := httptest.NewRequest("POST", "/api/v1/orders", bytes.NewBuffer(orderBody))
 	reqOrder.Header.Set("Content-Type", "application/json")
@@ -164,7 +166,7 @@ func TestE2ECompleteUserFlow(t *testing.T) {
 		t.Fatalf("Autofill CreateOrder failed with status %d: %s", respOrder.StatusCode, string(orderBytes))
 	}
 
-	// Extract OrderCode
+	// Extract OrderCode & verify payment details saved
 	orderRespBytes, _ := io.ReadAll(respOrder.Body)
 	var orderAPIRes models.APIResponse
 	_ = json.Unmarshal(orderRespBytes, &orderAPIRes)
@@ -173,6 +175,23 @@ func TestE2ECompleteUserFlow(t *testing.T) {
 
 	if orderCode == "" {
 		t.Fatalf("OrderCode is empty")
+	}
+	if orderDataMap["paymentMethod"] != "GOPAY" || orderDataMap["paymentAccount"] != "081234567890" {
+		t.Fatalf("Payment details not persisted on order: %+v", orderDataMap)
+	}
+
+	// Verify /auth/me reflects saved default refund account from GOPAY checkout
+	reqMeAfterOrder := httptest.NewRequest("GET", "/api/v1/auth/me", nil)
+	reqMeAfterOrder.Header.Set("Authorization", "Bearer "+token)
+	respMeAfterOrder, _ := app.Test(reqMeAfterOrder, -1)
+	if respMeAfterOrder.StatusCode != http.StatusOK {
+		t.Fatalf("GET /auth/me after GOPAY order failed with status %d", respMeAfterOrder.StatusCode)
+	}
+	var meAfterOrderRes models.APIResponse
+	_ = json.NewDecoder(respMeAfterOrder.Body).Decode(&meAfterOrderRes)
+	meMap, _ := meAfterOrderRes.Data.(map[string]interface{})
+	if meMap["defaultRefundBank"] != "GoPay" || meMap["defaultRefundAccount"] != "081234567890" {
+		t.Fatalf("Expected defaultRefundBank=GoPay & defaultRefundAccount=081234567890 on /auth/me, got: %+v", meMap)
 	}
 
 	// 7. Test User Order History (GET /user/orders)

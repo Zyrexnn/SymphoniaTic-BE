@@ -429,7 +429,7 @@ func orderStubColumns() []string {
 		"open_gate", "event_time", "venue_address", "category_name", "quantity", "total_price",
 		"promo_code", "discount_amount",
 		"user_name", "user_email", "qr_code", "seat_numbers", "attendee_names", "checked_in_seats",
-		"status", "payment_method", "created_at",
+		"status", "payment_method", "payment_account", "payment_account_holder", "created_at",
 	}
 }
 
@@ -438,7 +438,7 @@ func sampleOrderRow(status string) []driver.Value {
 		"ord-1", "SYM-100001", "usr-1", "evt-1", "SCHEDULED", "Simfoni Siang", "Jakarta Orchestra", "Aula Simfonia",
 		"22 November 2026 @ 14:21 WIB", "13:21 WIB", "14:21 WIB", "Jl. Industri No. 1",
 		"VIP Pit", int64(2), float64(1500000), "", float64(0), "Budi", "budi@example.com", "QR-SYM-100001",
-		"A-1, A-2", "", "", status, "SANDBOX_PAYMENT", time.Now(),
+		"A-1, A-2", "", "", status, "SANDBOX_PAYMENT", "", "", time.Now(),
 	}
 }
 
@@ -1086,7 +1086,7 @@ func TestOrderRepository_SubQRLookupAndPartialCheckIn(t *testing.T) {
 						"ord-1", "SYM-100001", "usr-1", "evt-1", "SCHEDULED", "Simfoni Siang", "Jakarta Orchestra", "Aula Simfonia",
 						"22 November 2026 @ 14:21 WIB", "13:21 WIB", "14:21 WIB", "Jl. Industri No. 1",
 						"VIP Pit", int64(2), float64(1500000), "", float64(0), "Budi", "budi@example.com", "QR-SYM-100001",
-						"A-1, A-2", `["Budi","Siti"]`, "A-1", "ISSUED", "SANDBOX_PAYMENT", time.Now(),
+						"A-1, A-2", `["Budi","Siti"]`, "A-1", "ISSUED", "SANDBOX_PAYMENT", "", "", time.Now(),
 					}},
 				}
 			},
@@ -1130,7 +1130,7 @@ func TestOrderRepository_SubQRLookupAndPartialCheckIn(t *testing.T) {
 							pastStart.Format("2006-01-02") + " @ " + pastStart.Format("15:04"), "VIP Pit", int64(2), float64(1500000), "Budi", "budi@example.com",
 							"QR-SYM-100001", "A-1, A-2", `["Budi","Siti"]`, checkedInSeats,
 							orderStatus, "SANDBOX_PAYMENT", time.Now(),
-							false, "", "", pastStart,
+							false, "", "", "SCHEDULED", pastStart,
 						}},
 					}
 				}
@@ -1194,7 +1194,7 @@ func TestOrderRepository_SubQRLookupAndPartialCheckIn(t *testing.T) {
 							pastStart.Format("2006-01-02") + " @ " + pastStart.Format("15:04"), "VIP Pit", int64(1), float64(750000), "Budi", "budi@example.com",
 							"QR-SYM-100099", "", "", "",
 							"ISSUED", "SANDBOX_PAYMENT", time.Now(),
-							false, "", "", pastStart,
+							false, "", "", "SCHEDULED", pastStart,
 						}},
 					}
 				}
