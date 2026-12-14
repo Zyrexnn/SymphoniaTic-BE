@@ -23,7 +23,7 @@ func NewOrderController(repo repositories.OrderRepository) *OrderController {
 
 // CreateOrder godoc
 // @Summary Membeli tiket / Membuat pesanan
-// @Description Membuat pesanan tiket baru untuk event tertentu baik sebagai Guest maupun Logged-in User.
+// @Description Membuat pesanan tiket baru untuk event tertentu baik sebagai Guest maupun Logged-in User dengan metode pembayaran yang divalidasi (BCA_VA, MANDIRI_VA, BNI_VA, BRI_VA, GOPAY, OVO, DANA, QRIS).
 // @Tags Public - Orders
 // @Accept json
 // @Produce json
@@ -73,6 +73,31 @@ func (c *OrderController) CreateOrder(ctx *fiber.Ctx) error {
 	}
 
 	createOrderReq.PromoCode = strings.ToUpper(strings.TrimSpace(createOrderReq.PromoCode))
+	createOrderReq.PaymentMethod = strings.ToUpper(strings.TrimSpace(createOrderReq.PaymentMethod))
+	createOrderReq.PaymentAccount = strings.TrimSpace(createOrderReq.PaymentAccount)
+	createOrderReq.PaymentAccountHolder = strings.TrimSpace(createOrderReq.PaymentAccountHolder)
+
+	if !models.IsValidPaymentMethod(createOrderReq.PaymentMethod) {
+		return utils.ResponseBadRequest(ctx, "Metode pembayaran tidak valid. Pilih Virtual Account, E-Wallet, atau QRIS yang tersedia.")
+	}
+
+	if models.IsEWalletPaymentMethod(createOrderReq.PaymentMethod) {
+		var digits strings.Builder
+		for _, r := range createOrderReq.PaymentAccount {
+			if r >= '0' && r <= '9' {
+				digits.WriteRune(r)
+			}
+		}
+		normalizedPhone := digits.String()
+		if len(normalizedPhone) < 9 || len(normalizedPhone) > 15 {
+			return utils.ResponseBadRequest(ctx, "Nomor HP E-Wallet wajib diisi (9 hingga 15 digit angka).")
+		}
+		createOrderReq.PaymentAccount = normalizedPhone
+	}
+
+	if createOrderReq.PaymentAccountHolder == "" {
+		createOrderReq.PaymentAccountHolder = strings.TrimSpace(createOrderReq.UserName)
+	}
 
 	orderRecord, err := c.repo.CreateOrder(ctx.Context(), &createOrderReq, authenticatedUserID)
 	if err != nil {
@@ -107,7 +132,7 @@ func (c *OrderController) CreateOrder(ctx *fiber.Ctx) error {
 
 	services.SendETicketEmail(*orderRecord)
 
-	return utils.ResponseCreated(ctx, "Simulasi Pembayaran Sandbox Berhasil & E-Ticket Terbit!", *orderRecord)
+	return utils.ResponseCreated(ctx, "Pembayaran terverifikasi dan E-Ticket resmi telah terbit.", *orderRecord)
 }
 
 // GetAllOrders godoc

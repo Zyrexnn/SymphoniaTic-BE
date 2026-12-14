@@ -87,6 +87,12 @@
                         <td class="label">Jumlah Tiket</td>
                         <td class="value">{{.Quantity}} Tiket</td>
                     </tr>
+                    {{if .PaymentMethodLabel}}
+                    <tr>
+                        <td class="label">Metode Pembayaran</td>
+                        <td class="value">{{.PaymentMethodLabel}}</td>
+                    </tr>
+                    {{end}}
                     <tr>
                         <td class="label" style="border-bottom: none;">Total Bayar</td>
                         <td class="value" style="border-bottom: none; font-family: 'JetBrains Mono', ui-monospace, monospace; font-weight: 800;">Rp {{formatNumber .TotalPrice}}</td>

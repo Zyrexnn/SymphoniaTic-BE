@@ -232,9 +232,10 @@ func SendETicketEmail(order models.OrderRecord) {
 		"OpenGate":     order.OpenGate,
 		"VenueAddress": order.VenueAddress,
 		"CategoryName": order.CategoryName,
-		"SeatNumbers":  order.SeatNumbers,
-		"Quantity":     order.Quantity,
-		"TotalPrice":   order.TotalPrice,
+		"SeatNumbers":        order.SeatNumbers,
+		"Quantity":           order.Quantity,
+		"TotalPrice":         order.TotalPrice,
+		"PaymentMethodLabel": models.FormatPaymentMethodLabel(order.PaymentMethod),
 	}
 
 	body, err := renderTemplate("eticket.html", data)

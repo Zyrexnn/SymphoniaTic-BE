@@ -281,12 +281,31 @@ func (r *orderRepository) CreateOrder(ctx context.Context, req *models.CreateOrd
 
 	totalPrice := math.Max(0, subtotal-discountAmount)
 
+	paymentMethod := strings.ToUpper(strings.TrimSpace(req.PaymentMethod))
+	if paymentMethod == "" {
+		paymentMethod = "SANDBOX_PAYMENT"
+	}
+	paymentAccount := strings.TrimSpace(req.PaymentAccount)
+	paymentAccountHolder := strings.TrimSpace(req.PaymentAccountHolder)
+	if paymentAccountHolder == "" {
+		paymentAccountHolder = req.UserName
+	}
+
 	_, err = tx.ExecContext(ctx, `
-		INSERT INTO orders (id, order_code, user_id, event_id, event_title, artist, venue, date, category_name, quantity, total_price, promo_code, discount_amount, user_name, user_email, qr_code, seat_numbers, attendee_names, checked_in_seats, status, payment_method, created_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, '', 'ISSUED', 'SANDBOX_PAYMENT', $19)
-	`, orderID, orderCode, authenticatedUserID, eventID, evtTitle, evtArtist, evtVenue, dateFull, catName, req.Quantity, totalPrice, appliedPromoCode, discountAmount, req.UserName, req.UserEmail, qrCode, seatNumbersStr, attendeeNamesJSON, now)
+		INSERT INTO orders (id, order_code, user_id, event_id, event_title, artist, venue, date, category_name, quantity, total_price, promo_code, discount_amount, user_name, user_email, qr_code, seat_numbers, attendee_names, checked_in_seats, status, payment_method, payment_account, payment_account_holder, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, '', 'ISSUED', $19, $20, $21, $22)
+	`, orderID, orderCode, authenticatedUserID, eventID, evtTitle, evtArtist, evtVenue, dateFull, catName, req.Quantity, totalPrice, appliedPromoCode, discountAmount, req.UserName, req.UserEmail, qrCode, seatNumbersStr, attendeeNamesJSON, paymentMethod, paymentAccount, paymentAccountHolder, now)
 	if err != nil {
 		return nil, fmt.Errorf("gagal membuat data pesanan tiket: %w", err)
+	}
+
+	if authenticatedUserID != "" && models.IsEWalletPaymentMethod(paymentMethod) && paymentAccount != "" {
+		// Simpan akun e-wallet pembayaran sebagai preferensi refund default anggota bila belum tersimpan atau diperbarui.
+		_, _ = tx.ExecContext(ctx, `
+			UPDATE users
+			SET default_refund_bank = $1, default_refund_account = $2, default_refund_holder = $3, updated_at = NOW()
+			WHERE id = $4
+		`, models.FormatPaymentMethodLabel(paymentMethod), paymentAccount, paymentAccountHolder, authenticatedUserID)
 	}
 
 	if appliedPromoID != "" && authenticatedUserID != "" {
@@ -341,9 +360,11 @@ func (r *orderRepository) CreateOrder(ctx context.Context, req *models.CreateOrd
 		QRCode:         qrCode,
 		SeatNumbers:    seatNumbersStr,
 		AttendeeNames:  attendeeNamesJSON,
-		Status:         "ISSUED",
-		PaymentMethod:  "SANDBOX_PAYMENT",
-		CreatedAt:      now,
+		Status:               "ISSUED",
+		PaymentMethod:        paymentMethod,
+		PaymentAccount:       paymentAccount,
+		PaymentAccountHolder: paymentAccountHolder,
+		CreatedAt:            now,
 	}
 	models.BuildOrderTickets(orderRecord)
 	return orderRecord, nil
@@ -354,7 +375,7 @@ const orderWithEventSelect = `
 	       COALESCE(e.open_gate, ''), COALESCE(e.time, ''), COALESCE(e.address, ''),
 	       o.category_name, o.quantity, o.total_price, COALESCE(o.promo_code, ''), COALESCE(o.discount_amount, 0), o.user_name, o.user_email, o.qr_code, COALESCE(o.seat_numbers, ''),
 	       COALESCE(o.attendee_names, ''), COALESCE(o.checked_in_seats, ''), o.status,
-	       COALESCE(o.payment_method, 'SANDBOX_PAYMENT'), o.created_at
+	       COALESCE(o.payment_method, 'SANDBOX_PAYMENT'), COALESCE(o.payment_account, ''), COALESCE(o.payment_account_holder, ''), o.created_at
 	FROM orders o
 	LEFT JOIN events e ON o.event_id = e.id
 `
@@ -370,7 +391,7 @@ func scanOrderWithEvent(scanner rowScanner) (models.OrderRecord, error) {
 		&record.Artist, &record.Venue, &record.Date, &record.OpenGate, &record.EventTime, &record.VenueAddress,
 		&record.CategoryName, &record.Quantity, &record.TotalPrice, &record.PromoCode, &record.DiscountAmount, &record.UserName, &record.UserEmail,
 		&record.QRCode, &record.SeatNumbers, &record.AttendeeNames, &record.CheckedInSeats, &record.Status,
-		&record.PaymentMethod, &record.CreatedAt,
+		&record.PaymentMethod, &record.PaymentAccount, &record.PaymentAccountHolder, &record.CreatedAt,
 	)
 	if err == nil {
 		models.BuildOrderTickets(&record)
