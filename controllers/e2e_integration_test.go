@@ -194,6 +194,21 @@ func TestE2ECompleteUserFlow(t *testing.T) {
 		t.Fatalf("Expected defaultRefundBank=GoPay & defaultRefundAccount=081234567890 on /auth/me, got: %+v", meMap)
 	}
 
+	// Verify cumulative account ticket limit per event (2 existing + 3 requested > 4 must return 400)
+	overLimitOrderBody, _ := json.Marshal(map[string]interface{}{
+		"eventId":          "evt-1",
+		"ticketCategoryId": "c1-vip",
+		"quantity":         3,
+		"paymentMethod":    "BCA_VA",
+	})
+	reqOverLimit := httptest.NewRequest("POST", "/api/v1/orders", bytes.NewBuffer(overLimitOrderBody))
+	reqOverLimit.Header.Set("Content-Type", "application/json")
+	reqOverLimit.Header.Set("Authorization", "Bearer "+token)
+	respOverLimit, _ := app.Test(reqOverLimit, -1)
+	if respOverLimit.StatusCode != http.StatusBadRequest {
+		t.Fatalf("Expected 400 Bad Request when exceeding cumulative 4 tickets per event, got %d", respOverLimit.StatusCode)
+	}
+
 	// 7. Test User Order History (GET /user/orders)
 	reqUserOrders := httptest.NewRequest("GET", "/api/v1/user/orders", nil)
 	reqUserOrders.Header.Set("Authorization", "Bearer "+token)

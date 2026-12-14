@@ -1196,4 +1196,33 @@ func TestOrderController_GuestTicketLimitsAndPromo(t *testing.T) {
 			t.Fatalf("Ekspektasi 400 Bad Request, dapat %d", resp.StatusCode)
 		}
 	})
+
+	t.Run("Gagal (400) ketika repository menolak batas akumulatif tiket per akun/email per konser", func(t *testing.T) {
+		mockRepo := &repositories.MockOrderRepository{
+			CreateOrderFunc: func(ctx context.Context, req *models.CreateOrderRequest, authenticatedUserID string) (*models.OrderRecord, error) {
+				return nil, repositories.ErrUserTicketLimitExceeded
+			},
+		}
+		app := setupOrderControllerTest(mockRepo)
+
+		payload := models.CreateOrderRequest{
+			UserName:         "Anggota Setia",
+			UserEmail:        "member@example.com",
+			TicketCategoryID: "cat-1",
+			Quantity:         2,
+			PaymentMethod:    "BCA_VA",
+		}
+		bodyBytes, _ := json.Marshal(payload)
+
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/orders", bytes.NewBuffer(bodyBytes))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+userToken)
+		resp, err := app.Test(req, -1)
+		if err != nil {
+			t.Fatalf("Gagal mengirim HTTP request: %v", err)
+		}
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("Ekspektasi 400 Bad Request untuk ErrUserTicketLimitExceeded, dapat %d", resp.StatusCode)
+		}
+	})
 }

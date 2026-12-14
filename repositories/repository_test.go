@@ -1050,7 +1050,7 @@ func TestOrderRepository_CreateOrderMultipleTicketsWithAttendees(t *testing.T) {
 		UserEmail:        "budi@example.com",
 		SeatNumbers:      []string{"A-1", "A-2", "A-3"},
 		AttendeeNames:    []string{"Budi Santoso", "Siti Rahma", ""},
-	}, "")
+	}, "usr-budi")
 	if err != nil {
 		t.Fatalf("CreateOrder gagal: %v", err)
 	}
@@ -1300,6 +1300,197 @@ func TestOrderRepository_CreateOrderSalesCutoff(t *testing.T) {
 		}, "")
 		if !errors.Is(err, ErrEventClosed) {
 			t.Fatalf("Ekspektasi ErrEventClosed saat is_closed = true, dapat: %v", err)
+		}
+	})
+}
+
+func TestOrderRepository_CreateOrderUserCumulativeLimit(t *testing.T) {
+	ctx := context.Background()
+	futureConcert := time.Now().Add(48 * time.Hour)
+
+	t.Run("Menolak anggota login jika total akumulasi tiket aktif di event melebihi 4", func(t *testing.T) {
+		var seenOrdersSumQuery string
+		state := &stubDBState{
+			queryRouter: func(query string, args []driver.Value) stubQueryResult {
+				switch {
+				case strings.Contains(query, "FROM events"):
+					return stubQueryResult{
+						columns: []string{"title", "artist", "venue", "date", "time", "open_gate", "address", "is_closed", "status", "event_date_time", "sales_end_at"},
+						rows:    [][]driver.Value{{"Simfoni No. 5", "Orkestra", "Aula Simfonia", "2027-04-18", "19:30", "18:00", "Jl. Industri", false, "SCHEDULED", futureConcert, nil}},
+					}
+				case strings.Contains(query, "SUM(quantity)") && strings.Contains(query, "FROM orders"):
+					seenOrdersSumQuery = query
+					return stubQueryResult{
+						columns: []string{"existing_qty"},
+						rows:    [][]driver.Value{{int64(3)}},
+					}
+				case strings.Contains(query, "FROM ticket_categories"):
+					return stubQueryResult{
+						columns: []string{"id", "event_id", "name", "price", "quota", "remaining_quota"},
+						rows:    [][]driver.Value{{"cat-vip", "evt-1", "VIP Pit", float64(750000), int64(14), int64(14)}},
+					}
+				default:
+					return stubQueryResult{}
+				}
+			},
+		}
+
+		_, err := NewOrderRepository(newStubDB(t, state)).CreateOrder(ctx, &models.CreateOrderRequest{
+			EventID:          "evt-1",
+			TicketCategoryID: "cat-vip",
+			Quantity:         2,
+			UserName:         "Budi Santoso",
+			UserEmail:        "budi@example.com",
+		}, "usr-1")
+
+		if !errors.Is(err, ErrUserTicketLimitExceeded) {
+			t.Fatalf("Ekspektasi ErrUserTicketLimitExceeded untuk total 3+2 > 4, dapat: %v", err)
+		}
+		if !strings.Contains(seenOrdersSumQuery, "UPPER(status) NOT IN ('REFUNDED', 'CANCELLED')") {
+			t.Fatalf("Query akumulasi harus mengecualikan status REFUNDED/CANCELLED, dapat: %s", seenOrdersSumQuery)
+		}
+		if !strings.Contains(seenOrdersSumQuery, "event_id") {
+			t.Fatalf("Query akumulasi harus dibatasi per event_id, dapat: %s", seenOrdersSumQuery)
+		}
+	})
+
+	t.Run("Menolak tamu jika total akumulasi tiket aktif per email di event melebihi 2", func(t *testing.T) {
+		state := &stubDBState{
+			queryRouter: func(query string, args []driver.Value) stubQueryResult {
+				switch {
+				case strings.Contains(query, "FROM events"):
+					return stubQueryResult{
+						columns: []string{"title", "artist", "venue", "date", "time", "open_gate", "address", "is_closed", "status", "event_date_time", "sales_end_at"},
+						rows:    [][]driver.Value{{"Simfoni No. 5", "Orkestra", "Aula Simfonia", "2027-04-18", "19:30", "18:00", "Jl. Industri", false, "SCHEDULED", futureConcert, nil}},
+					}
+				case strings.Contains(query, "SUM(quantity)") && strings.Contains(query, "FROM orders"):
+					return stubQueryResult{
+						columns: []string{"existing_qty"},
+						rows:    [][]driver.Value{{int64(2)}},
+					}
+				case strings.Contains(query, "FROM ticket_categories"):
+					return stubQueryResult{
+						columns: []string{"id", "event_id", "name", "price", "quota", "remaining_quota"},
+						rows:    [][]driver.Value{{"cat-vip", "evt-1", "VIP Pit", float64(750000), int64(14), int64(14)}},
+					}
+				default:
+					return stubQueryResult{}
+				}
+			},
+		}
+
+		_, err := NewOrderRepository(newStubDB(t, state)).CreateOrder(ctx, &models.CreateOrderRequest{
+			EventID:          "evt-1",
+			TicketCategoryID: "cat-vip",
+			Quantity:         1,
+			UserName:         "Tamu Konser",
+			UserEmail:        "guest@example.com",
+		}, "")
+
+		if !errors.Is(err, ErrUserTicketLimitExceeded) {
+			t.Fatalf("Ekspektasi ErrUserTicketLimitExceeded untuk tamu 2+1 > 2, dapat: %v", err)
+		}
+	})
+
+	t.Run("Mengizinkan anggota login membeli hingga tepat 4 tiket akumulatif di event yang sama", func(t *testing.T) {
+		state := &stubDBState{
+			queryRouter: func(query string, args []driver.Value) stubQueryResult {
+				switch {
+				case strings.Contains(query, "FROM events"):
+					return stubQueryResult{
+						columns: []string{"title", "artist", "venue", "date", "time", "open_gate", "address", "is_closed", "status", "event_date_time", "sales_end_at"},
+						rows:    [][]driver.Value{{"Simfoni No. 5", "Orkestra", "Aula Simfonia", "2027-04-18", "19:30", "18:00", "Jl. Industri", false, "SCHEDULED", futureConcert, nil}},
+					}
+				case strings.Contains(query, "SUM(quantity)") && strings.Contains(query, "FROM orders"):
+					return stubQueryResult{
+						columns: []string{"existing_qty"},
+						rows:    [][]driver.Value{{int64(2)}},
+					}
+				case strings.Contains(query, "FROM ticket_categories"):
+					return stubQueryResult{
+						columns: []string{"id", "event_id", "name", "price", "quota", "remaining_quota"},
+						rows:    [][]driver.Value{{"cat-vip", "evt-1", "VIP Pit", float64(750000), int64(14), int64(14)}},
+					}
+				default:
+					return stubQueryResult{}
+				}
+			},
+		}
+
+		rec, err := NewOrderRepository(newStubDB(t, state)).CreateOrder(ctx, &models.CreateOrderRequest{
+			EventID:          "evt-1",
+			TicketCategoryID: "cat-vip",
+			Quantity:         2,
+			UserName:         "Budi Santoso",
+			UserEmail:        "budi@example.com",
+		}, "usr-1")
+
+		if err != nil {
+			t.Fatalf("Ekspektasi berhasil untuk total 2+2 = 4, dapat error: %v", err)
+		}
+		if rec == nil || rec.Quantity != 2 {
+			t.Fatalf("Data order tidak sesuai: %+v", rec)
+		}
+	})
+}
+
+func TestOrderRepository_GuestPromoAlreadyUsed(t *testing.T) {
+	ctx := context.Background()
+	futureConcert := time.Now().Add(48 * time.Hour)
+	validFrom := time.Now().Add(-24 * time.Hour)
+	validUntil := time.Now().Add(24 * time.Hour)
+
+	t.Run("Menolak tamu yang memakai kode promo publik yang sama lebih dari satu kali", func(t *testing.T) {
+		var seenGuestPromoQuery string
+		state := &stubDBState{
+			queryRouter: func(query string, args []driver.Value) stubQueryResult {
+				switch {
+				case strings.Contains(query, "FROM events"):
+					return stubQueryResult{
+						columns: []string{"title", "artist", "venue", "date", "time", "open_gate", "address", "is_closed", "status", "event_date_time", "sales_end_at"},
+						rows:    [][]driver.Value{{"Simfoni No. 5", "Orkestra", "Aula Simfonia", "2027-04-18", "19:30", "18:00", "Jl. Industri", false, "SCHEDULED", futureConcert, nil}},
+					}
+				case strings.Contains(query, "SUM(quantity)") && strings.Contains(query, "FROM orders"):
+					return stubQueryResult{
+						columns: []string{"existing_qty"},
+						rows:    [][]driver.Value{{int64(0)}},
+					}
+				case strings.Contains(query, "FROM ticket_categories"):
+					return stubQueryResult{
+						columns: []string{"id", "event_id", "name", "price", "quota", "remaining_quota"},
+						rows:    [][]driver.Value{{"cat-vip", "evt-1", "VIP Pit", float64(750000), int64(14), int64(14)}},
+					}
+				case strings.Contains(query, "FROM promotions"):
+					return stubQueryResult{
+						columns: []string{"id", "code", "discount_type", "discount_value", "min_order_amount", "max_discount_amount", "is_member_only", "is_active", "remaining_quota", "valid_from", "valid_until"},
+						rows:    [][]driver.Value{{"promo-1", "PUBLIK10", "PERCENT", float64(10), float64(0), float64(50000), false, true, int64(100), validFrom, validUntil}},
+					}
+				case strings.Contains(query, "FROM orders") && strings.Contains(query, "promo_code"):
+					seenGuestPromoQuery = query
+					return stubQueryResult{
+						columns: []string{"exists"},
+						rows:    [][]driver.Value{{true}},
+					}
+				default:
+					return stubQueryResult{}
+				}
+			},
+		}
+
+		_, err := NewOrderRepository(newStubDB(t, state)).CreateOrder(ctx, &models.CreateOrderRequest{
+			EventID:          "evt-1",
+			TicketCategoryID: "cat-vip",
+			Quantity:         1,
+			UserName:         "Tamu Konser",
+			UserEmail:        "tamu@example.com",
+			PromoCode:        "PUBLIK10",
+		}, "")
+
+		if !errors.Is(err, ErrPromoAlreadyUsed) {
+			t.Fatalf("Ekspektasi ErrPromoAlreadyUsed untuk pemakaian ulang promo tamu, dapat: %v", err)
+		}
+		if !strings.Contains(seenGuestPromoQuery, "UPPER(status) NOT IN ('REFUNDED', 'CANCELLED')") {
+			t.Fatalf("Query riwayat promo tamu harus mengecualikan status REFUNDED/CANCELLED, dapat: %s", seenGuestPromoQuery)
 		}
 	})
 }
