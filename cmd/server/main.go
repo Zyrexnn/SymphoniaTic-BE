@@ -140,7 +140,11 @@ func setupRouterWithStaff(
 	api.Use(blockMgr.BlocklistMiddleware())
 	api.Use(blockMgr.SecurityAuditMiddleware())
 
-	authRateLimiter := newRateLimiter(10, 1*time.Minute)
+	registerRateLimiter := newRateLimiter(10, 1*time.Minute)
+	loginRateLimiter := newRateLimiter(10, 1*time.Minute)
+	forgotRateLimiter := newRateLimiter(10, 1*time.Minute)
+	refundRateLimiter := newRateLimiter(10, 1*time.Minute)
+	adminLoginRateLimiter := newRateLimiter(10, 1*time.Minute)
 	lookupRateLimiter := newRateLimiter(30, 1*time.Minute)
 	orderRateLimiter := newRateLimiter(15, 1*time.Minute)
 
@@ -154,20 +158,20 @@ func setupRouterWithStaff(
 	api.Get("/tickets/lookup", lookupRateLimiter, ticketCtrl.LookupTicketByCode)
 
 	// Refund Routes
-	api.Post("/refunds/request-otp", authRateLimiter, refundCtrl.RequestRefundOTP)
-	api.Post("/refunds/submit", authRateLimiter, refundCtrl.SubmitRefund)
+	api.Post("/refunds/request-otp", refundRateLimiter, refundCtrl.RequestRefundOTP)
+	api.Post("/refunds/submit", refundRateLimiter, refundCtrl.SubmitRefund)
 	api.Post("/refunds/status", lookupRateLimiter, refundCtrl.GetRefundStatus)
 
 	// User Authentication Endpoints
 	auth := api.Group("/auth")
-	auth.Post("/register/request-otp", authRateLimiter, controllers.RequestRegisterOTP)
-	auth.Post("/register/verify-otp", authRateLimiter, controllers.VerifyRegisterOTP)
-	auth.Post("/login/password", authRateLimiter, controllers.PasswordLogin)
-	auth.Post("/login/request-otp", authRateLimiter, controllers.RequestLoginOTP)
-	auth.Post("/login/verify-otp", authRateLimiter, controllers.VerifyLoginOTP)
-	auth.Post("/forgot-password/request-otp", authRateLimiter, controllers.RequestForgotPasswordOTP)
-	auth.Post("/forgot-password/verify-otp", authRateLimiter, controllers.VerifyForgotPasswordOTP)
-	auth.Post("/forgot-password/reset", authRateLimiter, controllers.ResetPassword)
+	auth.Post("/register/request-otp", registerRateLimiter, controllers.RequestRegisterOTP)
+	auth.Post("/register/verify-otp", registerRateLimiter, controllers.VerifyRegisterOTP)
+	auth.Post("/login/password", loginRateLimiter, controllers.PasswordLogin)
+	auth.Post("/login/request-otp", loginRateLimiter, controllers.RequestLoginOTP)
+	auth.Post("/login/verify-otp", loginRateLimiter, controllers.VerifyLoginOTP)
+	auth.Post("/forgot-password/request-otp", forgotRateLimiter, controllers.RequestForgotPasswordOTP)
+	auth.Post("/forgot-password/verify-otp", forgotRateLimiter, controllers.VerifyForgotPasswordOTP)
+	auth.Post("/forgot-password/reset", forgotRateLimiter, controllers.ResetPassword)
 	auth.Get("/me", middleware.RequireUserAuth, controllers.GetMyProfile)
 
 	// Protected User Account Endpoints
@@ -182,7 +186,7 @@ func setupRouterWithStaff(
 
 	admin := api.Group("/admin")
 	admin.Use(controllers.AuditTrailMiddleware(staffRepo))
-	admin.Post("/login", authRateLimiter, adminCtrl.AdminLogin)
+	admin.Post("/login", adminLoginRateLimiter, adminCtrl.AdminLogin)
 
 	// Pemisahan middleware per-rute (alih-alih Group("")) agar otorisasi ADMIN tidak bocor memblokir rute PETUGAS di prefix /admin yang sama
 	requireSuperAdminOnly := middleware.RequireAdminAuth("SUPER_ADMIN")

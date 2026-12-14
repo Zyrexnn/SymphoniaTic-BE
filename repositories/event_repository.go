@@ -549,7 +549,7 @@ func (r *eventRepository) RescheduleEvent(ctx context.Context, id string, req *m
 		UPDATE orders
 		SET date = $2
 		WHERE event_id = $1 AND status IN ('ISSUED', 'VERIFIED', 'REMINDED')
-	`, id, newDate); err != nil {
+	`, id, fmt.Sprintf("%s @ %s", newDate, newTime)); err != nil {
 		return nil, fmt.Errorf("gagal menyinkronkan jadwal baru pada tiket pesanan: %w", err)
 	}
 
