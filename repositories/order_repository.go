@@ -78,6 +78,30 @@ func (r *orderRepository) CreateOrder(ctx context.Context, req *models.CreateOrd
 		_ = tx.QueryRowContext(ctx, "SELECT name FROM users WHERE id = $1", authenticatedUserID).Scan(&req.UserName)
 	}
 
+	// Validasi batas akumulatif per akun/email per konser sebelum mengunci baris kategori tiket.
+	maxTicketsPerUser := 2
+	if authenticatedUserID != "" {
+		maxTicketsPerUser = 4
+	}
+	var existingPurchasedQty int
+	err = tx.QueryRowContext(ctx, `
+		SELECT COALESCE(SUM(quantity), 0)
+		FROM orders
+		WHERE event_id = $1
+		  AND UPPER(status) NOT IN ('REFUNDED', 'CANCELLED')
+		  AND (($2 <> '' AND user_id = $2) OR LOWER(user_email) = LOWER($3))
+	`, req.EventID, authenticatedUserID, req.UserEmail).Scan(&existingPurchasedQty)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("gagal memeriksa batas pembelian tiket pengguna: %w", err)
+	}
+	if existingPurchasedQty+req.Quantity > maxTicketsPerUser {
+		remainingAllowance := maxTicketsPerUser - existingPurchasedQty
+		if remainingAllowance < 0 {
+			remainingAllowance = 0
+		}
+		return nil, fmt.Errorf("%w (maksimal %d tiket per akun untuk konser ini, sisa kuota Anda: %d)", ErrUserTicketLimitExceeded, maxTicketsPerUser, remainingAllowance)
+	}
+
 	// Row locking FOR UPDATE untuk menjamin konsistensi kuota saat persaingan transaksi tinggi (ticket war)
 	var catID, eventID, catName string
 	var price float64
@@ -262,6 +286,22 @@ func (r *orderRepository) CreateOrder(ctx context.Context, req *models.CreateOrd
 				SELECT EXISTS(SELECT 1 FROM user_promo_usages WHERE promotion_id = $1 AND user_id = $2)
 			`, promo.ID, authenticatedUserID).Scan(&alreadyUsed); err != nil {
 				return nil, fmt.Errorf("gagal memeriksa riwayat pemakaian promo: %w", err)
+			}
+			if alreadyUsed {
+				return nil, ErrPromoAlreadyUsed
+			}
+		} else if strings.TrimSpace(req.UserEmail) != "" {
+			var alreadyUsed bool
+			err := tx.QueryRowContext(ctx, `
+				SELECT EXISTS(
+					SELECT 1 FROM orders
+					WHERE LOWER(user_email) = LOWER($1)
+					  AND UPPER(promo_code) = $2
+					  AND UPPER(status) NOT IN ('REFUNDED', 'CANCELLED')
+				)
+			`, req.UserEmail, promo.Code).Scan(&alreadyUsed)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return nil, fmt.Errorf("gagal memeriksa riwayat pemakaian promo tamu: %w", err)
 			}
 			if alreadyUsed {
 				return nil, ErrPromoAlreadyUsed
