@@ -111,6 +111,7 @@ func (c *OrderController) CreateOrder(ctx *fiber.Ctx) error {
 			return utils.ResponseBadRequest(ctx, "Penjualan tiket untuk pertunjukan ini telah ditutup karena konser sudah dimulai.")
 		}
 		if errors.Is(err, repositories.ErrQuotaExceeded) ||
+			errors.Is(err, repositories.ErrUserTicketLimitExceeded) ||
 			errors.Is(err, repositories.ErrInvalidSeatSelection) ||
 			errors.Is(err, repositories.ErrPromoInvalid) ||
 			errors.Is(err, repositories.ErrPromoInactive) ||
