@@ -580,6 +580,249 @@ const docTemplate = `{
                 }
             }
         },
+        "/admin/promos": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Mengambil semua kode promo termasuk yang nonaktif, kedaluwarsa, maupun habis kuota untuk dikelola di dashboard admin.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Admin - Promo Management"
+                ],
+                "summary": "Mengambil seluruh data kode promo (Admin)",
+                "responses": {
+                    "200": {
+                        "description": "Berhasil mengambil daftar kode promo",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/models.APIResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "type": "array",
+                                            "items": {
+                                                "$ref": "#/definitions/models.Promotion"
+                                            }
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            },
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Menambahkan kode promo kustom dengan tipe persentase atau nominal tetap, batas kuota, serta masa berlaku.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Admin - Promo Management"
+                ],
+                "summary": "Membuat kode promo kustom baru (Admin)",
+                "parameters": [
+                    {
+                        "description": "Create Promo Payload",
+                        "name": "payload",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/models.CreatePromoRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "Kode promo berhasil dibuat",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/models.APIResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/models.Promotion"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Input tidak valid atau kode sudah terdaftar",
+                        "schema": {
+                            "$ref": "#/definitions/models.APIResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/admin/promos/{id}": {
+            "put": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Memperbarui aturan diskon, kuota, dan masa berlaku kode promo yang sudah ada.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Admin - Promo Management"
+                ],
+                "summary": "Memperbarui rincian kode promo (Admin)",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Promo ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Update Promo Payload",
+                        "name": "payload",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/models.UpdatePromoRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Kode promo berhasil diperbarui",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/models.APIResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/models.Promotion"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Input tidak valid atau kode duplikat",
+                        "schema": {
+                            "$ref": "#/definitions/models.APIResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Kode promo tidak ditemukan",
+                        "schema": {
+                            "$ref": "#/definitions/models.APIResponse"
+                        }
+                    }
+                }
+            },
+            "delete": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Menghapus kode promo secara permanen dari basis data.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Admin - Promo Management"
+                ],
+                "summary": "Menghapus kode promo (Admin)",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Promo ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Kode promo berhasil dihapus",
+                        "schema": {
+                            "$ref": "#/definitions/models.APIResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Kode promo tidak ditemukan",
+                        "schema": {
+                            "$ref": "#/definitions/models.APIResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/admin/promos/{id}/toggle-active": {
+            "patch": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Mengubah status aktif kode promo tanpa menghapus riwayat penggunaan.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Admin - Promo Management"
+                ],
+                "summary": "Mengaktifkan atau menonaktifkan kode promo (Admin)",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Promo ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Status aktif promo diperbarui",
+                        "schema": {
+                            "$ref": "#/definitions/models.APIResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Kode promo tidak ditemukan",
+                        "schema": {
+                            "$ref": "#/definitions/models.APIResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/admin/refunds": {
             "get": {
                 "security": [
@@ -1136,7 +1379,7 @@ const docTemplate = `{
         },
         "/orders": {
             "post": {
-                "description": "Membuat pesanan tiket baru untuk event tertentu baik sebagai Guest maupun Logged-in User.",
+                "description": "Membuat pesanan tiket baru untuk event tertentu baik sebagai Guest maupun Logged-in User dengan metode pembayaran yang divalidasi (BCA_VA, MANDIRI_VA, BNI_VA, BRI_VA, GOPAY, OVO, DANA, QRIS).",
                 "consumes": [
                     "application/json"
                 ],
@@ -1192,9 +1435,96 @@ const docTemplate = `{
                 }
             }
         },
+        "/promos/active": {
+            "get": {
+                "description": "Mengembalikan daftar kode promo aktif yang masih memiliki kuota dan berada dalam periode berlaku.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Public - Promos"
+                ],
+                "summary": "Mengambil daftar kode promo yang sedang aktif",
+                "responses": {
+                    "200": {
+                        "description": "Berhasil mengambil daftar promo aktif",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/models.APIResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "type": "array",
+                                            "items": {
+                                                "$ref": "#/definitions/models.Promotion"
+                                            }
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
+        "/promos/validate": {
+            "post": {
+                "description": "Memeriksa ketersediaan kuota promo, status aktif, masa berlaku, syarat anggota login, dan minimal transaksi.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Public - Promos"
+                ],
+                "summary": "Memvalidasi kode promo dan menghitung estimasi potongan harga",
+                "parameters": [
+                    {
+                        "description": "Validate Promo Request Payload",
+                        "name": "payload",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/models.ValidatePromoRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Kode promo valid",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/models.APIResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/models.ValidatePromoResponse"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Kode promo tidak valid atau tidak memenuhi syarat",
+                        "schema": {
+                            "$ref": "#/definitions/models.APIResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/refunds/request-otp": {
             "post": {
-                "description": "Meminta kode OTP yang akan dikirimkan ke email pemilik tiket untuk validasi refund.",
+                "description": "Meminta kode OTP yang akan dikirimkan ke email pemilik tiket untuk validasi refund sekaligus mengembalikan metadata metode pembayaran awal (paymentMethod, paymentAccount, canAutoFillFromPayment) untuk auto-fill tujuan refund.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1280,7 +1610,7 @@ const docTemplate = `{
         },
         "/refunds/submit": {
             "post": {
-                "description": "Mengirimkan detail rekening bank dan alasan refund setelah memverifikasi kode OTP.",
+                "description": "Mengirimkan detail rekening bank dan alasan refund setelah memverifikasi kode OTP, atau memakai useOriginalPaymentMethod=true untuk mengembalikan dana langsung ke e-wallet pembayaran awal.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1570,6 +1900,82 @@ const docTemplate = `{
                     },
                     "404": {
                         "description": "Pesanan tidak ditemukan",
+                        "schema": {
+                            "$ref": "#/definitions/models.APIResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/user/orders/{orderCode}/refund": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Memungkinkan pengguna yang telah login mengajukan refund langsung dari dashboard tanpa verifikasi OTP email tambahan. Mendukung useOriginalPaymentMethod=true untuk order e-wallet dan otomatis menyimpan rekening terakhir ke profil pengguna.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "User Profile"
+                ],
+                "summary": "Pengajuan refund langsung 1-klik oleh anggota terautentikasi",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Order Code",
+                        "name": "orderCode",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Submit User Refund Payload",
+                        "name": "payload",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/models.SubmitUserRefundInput"
+                        }
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "Pengajuan refund berhasil dikirim",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/models.APIResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/models.RefundRequestRecord"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Data tidak lengkap atau tiket tidak memenuhi syarat refund",
+                        "schema": {
+                            "$ref": "#/definitions/models.APIResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Pesanan bukan milik akun Anda",
+                        "schema": {
+                            "$ref": "#/definitions/models.APIResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Kode pesanan tidak ditemukan",
                         "schema": {
                             "$ref": "#/definitions/models.APIResponse"
                         }
@@ -1898,6 +2304,18 @@ const docTemplate = `{
                 "eventId": {
                     "type": "string"
                 },
+                "paymentAccount": {
+                    "type": "string"
+                },
+                "paymentAccountHolder": {
+                    "type": "string"
+                },
+                "paymentMethod": {
+                    "type": "string"
+                },
+                "promoCode": {
+                    "type": "string"
+                },
                 "quantity": {
                     "type": "integer"
                 },
@@ -1918,6 +2336,44 @@ const docTemplate = `{
                 }
             }
         },
+        "models.CreatePromoRequest": {
+            "type": "object",
+            "properties": {
+                "code": {
+                    "type": "string"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "discountType": {
+                    "type": "string"
+                },
+                "discountValue": {
+                    "type": "number"
+                },
+                "isActive": {
+                    "type": "boolean"
+                },
+                "isMemberOnly": {
+                    "type": "boolean"
+                },
+                "maxDiscount": {
+                    "type": "number"
+                },
+                "minOrderAmount": {
+                    "type": "number"
+                },
+                "quota": {
+                    "type": "integer"
+                },
+                "validFrom": {
+                    "type": "string"
+                },
+                "validUntil": {
+                    "type": "string"
+                }
+            }
+        },
         "models.EventItem": {
             "type": "object",
             "properties": {
@@ -1928,6 +2384,9 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "audioUrl": {
+                    "type": "string"
+                },
+                "cancellationReason": {
                     "type": "string"
                 },
                 "categories": {
@@ -1969,6 +2428,15 @@ const docTemplate = `{
                 "organizer": {
                     "type": "string"
                 },
+                "originalDate": {
+                    "type": "string"
+                },
+                "originalTime": {
+                    "type": "string"
+                },
+                "rescheduleReason": {
+                    "type": "string"
+                },
                 "rundown": {
                     "type": "array",
                     "items": {
@@ -1976,6 +2444,12 @@ const docTemplate = `{
                     }
                 },
                 "salesEndAt": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "statusUpdatedAt": {
                     "type": "string"
                 },
                 "subtitle": {
@@ -2056,7 +2530,13 @@ const docTemplate = `{
                 "date": {
                     "type": "string"
                 },
+                "discountAmount": {
+                    "type": "number"
+                },
                 "eventId": {
+                    "type": "string"
+                },
+                "eventStatus": {
                     "type": "string"
                 },
                 "eventTime": {
@@ -2074,7 +2554,16 @@ const docTemplate = `{
                 "orderCode": {
                     "type": "string"
                 },
+                "paymentAccount": {
+                    "type": "string"
+                },
+                "paymentAccountHolder": {
+                    "type": "string"
+                },
                 "paymentMethod": {
+                    "type": "string"
+                },
+                "promoCode": {
                     "type": "string"
                 },
                 "qrCode": {
@@ -2122,6 +2611,56 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "password": {
+                    "type": "string"
+                }
+            }
+        },
+        "models.Promotion": {
+            "type": "object",
+            "properties": {
+                "code": {
+                    "type": "string"
+                },
+                "createdAt": {
+                    "type": "string"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "discountType": {
+                    "type": "string"
+                },
+                "discountValue": {
+                    "type": "number"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "isActive": {
+                    "type": "boolean"
+                },
+                "isMemberOnly": {
+                    "type": "boolean"
+                },
+                "maxDiscount": {
+                    "type": "number"
+                },
+                "minOrderAmount": {
+                    "type": "number"
+                },
+                "quota": {
+                    "type": "integer"
+                },
+                "remainingQuota": {
+                    "type": "integer"
+                },
+                "usedCount": {
+                    "type": "integer"
+                },
+                "validFrom": {
+                    "type": "string"
+                },
+                "validUntil": {
                     "type": "string"
                 }
             }
@@ -2312,8 +2851,31 @@ const docTemplate = `{
                 "reason": {
                     "type": "string"
                 },
+                "useOriginalPaymentMethod": {
+                    "type": "boolean"
+                },
                 "userEmail": {
                     "type": "string"
+                }
+            }
+        },
+        "models.SubmitUserRefundInput": {
+            "type": "object",
+            "properties": {
+                "accountHolder": {
+                    "type": "string"
+                },
+                "accountNumber": {
+                    "type": "string"
+                },
+                "bankName": {
+                    "type": "string"
+                },
+                "reason": {
+                    "type": "string"
+                },
+                "useOriginalPaymentMethod": {
+                    "type": "boolean"
                 }
             }
         },
@@ -2452,6 +3014,44 @@ const docTemplate = `{
                 }
             }
         },
+        "models.UpdatePromoRequest": {
+            "type": "object",
+            "properties": {
+                "code": {
+                    "type": "string"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "discountType": {
+                    "type": "string"
+                },
+                "discountValue": {
+                    "type": "number"
+                },
+                "isActive": {
+                    "type": "boolean"
+                },
+                "isMemberOnly": {
+                    "type": "boolean"
+                },
+                "maxDiscount": {
+                    "type": "number"
+                },
+                "minOrderAmount": {
+                    "type": "number"
+                },
+                "quota": {
+                    "type": "integer"
+                },
+                "validFrom": {
+                    "type": "string"
+                },
+                "validUntil": {
+                    "type": "string"
+                }
+            }
+        },
         "models.UpdateRefundStatusRequest": {
             "type": "object",
             "properties": {
@@ -2500,6 +3100,15 @@ const docTemplate = `{
                 "createdAt": {
                     "type": "string"
                 },
+                "defaultRefundAccount": {
+                    "type": "string"
+                },
+                "defaultRefundBank": {
+                    "type": "string"
+                },
+                "defaultRefundHolder": {
+                    "type": "string"
+                },
                 "email": {
                     "type": "string"
                 },
@@ -2520,6 +3129,40 @@ const docTemplate = `{
                 },
                 "updatedAt": {
                     "type": "string"
+                }
+            }
+        },
+        "models.ValidatePromoRequest": {
+            "type": "object",
+            "properties": {
+                "promoCode": {
+                    "type": "string"
+                },
+                "subtotal": {
+                    "type": "number"
+                }
+            }
+        },
+        "models.ValidatePromoResponse": {
+            "type": "object",
+            "properties": {
+                "code": {
+                    "type": "string"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "discountAmount": {
+                    "type": "number"
+                },
+                "discountType": {
+                    "type": "string"
+                },
+                "finalTotal": {
+                    "type": "number"
+                },
+                "valid": {
+                    "type": "boolean"
                 }
             }
         }

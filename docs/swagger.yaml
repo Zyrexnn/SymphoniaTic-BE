@@ -143,6 +143,14 @@ definitions:
         type: array
       eventId:
         type: string
+      paymentAccount:
+        type: string
+      paymentAccountHolder:
+        type: string
+      paymentMethod:
+        type: string
+      promoCode:
+        type: string
       quantity:
         type: integer
       seatNumbers:
@@ -156,6 +164,31 @@ definitions:
       userName:
         type: string
     type: object
+  models.CreatePromoRequest:
+    properties:
+      code:
+        type: string
+      description:
+        type: string
+      discountType:
+        type: string
+      discountValue:
+        type: number
+      isActive:
+        type: boolean
+      isMemberOnly:
+        type: boolean
+      maxDiscount:
+        type: number
+      minOrderAmount:
+        type: number
+      quota:
+        type: integer
+      validFrom:
+        type: string
+      validUntil:
+        type: string
+    type: object
   models.EventItem:
     properties:
       address:
@@ -163,6 +196,8 @@ definitions:
       artist:
         type: string
       audioUrl:
+        type: string
+      cancellationReason:
         type: string
       categories:
         items:
@@ -190,11 +225,21 @@ definitions:
         type: string
       organizer:
         type: string
+      originalDate:
+        type: string
+      originalTime:
+        type: string
+      rescheduleReason:
+        type: string
       rundown:
         items:
           $ref: '#/definitions/models.RundownItem'
         type: array
       salesEndAt:
+        type: string
+      status:
+        type: string
+      statusUpdatedAt:
         type: string
       subtitle:
         type: string
@@ -247,7 +292,11 @@ definitions:
         type: string
       date:
         type: string
+      discountAmount:
+        type: number
       eventId:
+        type: string
+      eventStatus:
         type: string
       eventTime:
         type: string
@@ -259,7 +308,13 @@ definitions:
         type: string
       orderCode:
         type: string
+      paymentAccount:
+        type: string
+      paymentAccountHolder:
+        type: string
       paymentMethod:
+        type: string
+      promoCode:
         type: string
       qrCode:
         type: string
@@ -291,6 +346,39 @@ definitions:
       email:
         type: string
       password:
+        type: string
+    type: object
+  models.Promotion:
+    properties:
+      code:
+        type: string
+      createdAt:
+        type: string
+      description:
+        type: string
+      discountType:
+        type: string
+      discountValue:
+        type: number
+      id:
+        type: string
+      isActive:
+        type: boolean
+      isMemberOnly:
+        type: boolean
+      maxDiscount:
+        type: number
+      minOrderAmount:
+        type: number
+      quota:
+        type: integer
+      remainingQuota:
+        type: integer
+      usedCount:
+        type: integer
+      validFrom:
+        type: string
+      validUntil:
         type: string
     type: object
   models.RecentOrderSummary:
@@ -415,8 +503,23 @@ definitions:
         type: string
       reason:
         type: string
+      useOriginalPaymentMethod:
+        type: boolean
       userEmail:
         type: string
+    type: object
+  models.SubmitUserRefundInput:
+    properties:
+      accountHolder:
+        type: string
+      accountNumber:
+        type: string
+      bankName:
+        type: string
+      reason:
+        type: string
+      useOriginalPaymentMethod:
+        type: boolean
     type: object
   models.TicketCategory:
     properties:
@@ -506,6 +609,31 @@ definitions:
       phone:
         type: string
     type: object
+  models.UpdatePromoRequest:
+    properties:
+      code:
+        type: string
+      description:
+        type: string
+      discountType:
+        type: string
+      discountValue:
+        type: number
+      isActive:
+        type: boolean
+      isMemberOnly:
+        type: boolean
+      maxDiscount:
+        type: number
+      minOrderAmount:
+        type: number
+      quota:
+        type: integer
+      validFrom:
+        type: string
+      validUntil:
+        type: string
+    type: object
   models.UpdateRefundStatusRequest:
     properties:
       adminNote:
@@ -537,6 +665,12 @@ definitions:
     properties:
       createdAt:
         type: string
+      defaultRefundAccount:
+        type: string
+      defaultRefundBank:
+        type: string
+      defaultRefundHolder:
+        type: string
       email:
         type: string
       id:
@@ -551,6 +685,28 @@ definitions:
         type: string
       updatedAt:
         type: string
+    type: object
+  models.ValidatePromoRequest:
+    properties:
+      promoCode:
+        type: string
+      subtotal:
+        type: number
+    type: object
+  models.ValidatePromoResponse:
+    properties:
+      code:
+        type: string
+      description:
+        type: string
+      discountAmount:
+        type: number
+      discountType:
+        type: string
+      finalTotal:
+        type: number
+      valid:
+        type: boolean
     type: object
 host: localhost:8082
 info:
@@ -915,6 +1071,154 @@ paths:
       summary: Memperbarui status pesanan tiket (Admin)
       tags:
       - Admin - Orders Management
+  /admin/promos:
+    get:
+      description: Mengambil semua kode promo termasuk yang nonaktif, kedaluwarsa,
+        maupun habis kuota untuk dikelola di dashboard admin.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Berhasil mengambil daftar kode promo
+          schema:
+            allOf:
+            - $ref: '#/definitions/models.APIResponse'
+            - properties:
+                data:
+                  items:
+                    $ref: '#/definitions/models.Promotion'
+                  type: array
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Mengambil seluruh data kode promo (Admin)
+      tags:
+      - Admin - Promo Management
+    post:
+      consumes:
+      - application/json
+      description: Menambahkan kode promo kustom dengan tipe persentase atau nominal
+        tetap, batas kuota, serta masa berlaku.
+      parameters:
+      - description: Create Promo Payload
+        in: body
+        name: payload
+        required: true
+        schema:
+          $ref: '#/definitions/models.CreatePromoRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Kode promo berhasil dibuat
+          schema:
+            allOf:
+            - $ref: '#/definitions/models.APIResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/models.Promotion'
+              type: object
+        "400":
+          description: Input tidak valid atau kode sudah terdaftar
+          schema:
+            $ref: '#/definitions/models.APIResponse'
+      security:
+      - BearerAuth: []
+      summary: Membuat kode promo kustom baru (Admin)
+      tags:
+      - Admin - Promo Management
+  /admin/promos/{id}:
+    delete:
+      description: Menghapus kode promo secara permanen dari basis data.
+      parameters:
+      - description: Promo ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Kode promo berhasil dihapus
+          schema:
+            $ref: '#/definitions/models.APIResponse'
+        "404":
+          description: Kode promo tidak ditemukan
+          schema:
+            $ref: '#/definitions/models.APIResponse'
+      security:
+      - BearerAuth: []
+      summary: Menghapus kode promo (Admin)
+      tags:
+      - Admin - Promo Management
+    put:
+      consumes:
+      - application/json
+      description: Memperbarui aturan diskon, kuota, dan masa berlaku kode promo yang
+        sudah ada.
+      parameters:
+      - description: Promo ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Update Promo Payload
+        in: body
+        name: payload
+        required: true
+        schema:
+          $ref: '#/definitions/models.UpdatePromoRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Kode promo berhasil diperbarui
+          schema:
+            allOf:
+            - $ref: '#/definitions/models.APIResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/models.Promotion'
+              type: object
+        "400":
+          description: Input tidak valid atau kode duplikat
+          schema:
+            $ref: '#/definitions/models.APIResponse'
+        "404":
+          description: Kode promo tidak ditemukan
+          schema:
+            $ref: '#/definitions/models.APIResponse'
+      security:
+      - BearerAuth: []
+      summary: Memperbarui rincian kode promo (Admin)
+      tags:
+      - Admin - Promo Management
+  /admin/promos/{id}/toggle-active:
+    patch:
+      description: Mengubah status aktif kode promo tanpa menghapus riwayat penggunaan.
+      parameters:
+      - description: Promo ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Status aktif promo diperbarui
+          schema:
+            $ref: '#/definitions/models.APIResponse'
+        "404":
+          description: Kode promo tidak ditemukan
+          schema:
+            $ref: '#/definitions/models.APIResponse'
+      security:
+      - BearerAuth: []
+      summary: Mengaktifkan atau menonaktifkan kode promo (Admin)
+      tags:
+      - Admin - Promo Management
   /admin/refunds:
     get:
       consumes:
@@ -1262,7 +1566,8 @@ paths:
       consumes:
       - application/json
       description: Membuat pesanan tiket baru untuk event tertentu baik sebagai Guest
-        maupun Logged-in User.
+        maupun Logged-in User dengan metode pembayaran yang divalidasi (BCA_VA, MANDIRI_VA,
+        BNI_VA, BRI_VA, GOPAY, OVO, DANA, QRIS).
       parameters:
       - description: Order Request Payload
         in: body
@@ -1293,12 +1598,66 @@ paths:
       summary: Membeli tiket / Membuat pesanan
       tags:
       - Public - Orders
+  /promos/active:
+    get:
+      description: Mengembalikan daftar kode promo aktif yang masih memiliki kuota
+        dan berada dalam periode berlaku.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Berhasil mengambil daftar promo aktif
+          schema:
+            allOf:
+            - $ref: '#/definitions/models.APIResponse'
+            - properties:
+                data:
+                  items:
+                    $ref: '#/definitions/models.Promotion'
+                  type: array
+              type: object
+      summary: Mengambil daftar kode promo yang sedang aktif
+      tags:
+      - Public - Promos
+  /promos/validate:
+    post:
+      consumes:
+      - application/json
+      description: Memeriksa ketersediaan kuota promo, status aktif, masa berlaku,
+        syarat anggota login, dan minimal transaksi.
+      parameters:
+      - description: Validate Promo Request Payload
+        in: body
+        name: payload
+        required: true
+        schema:
+          $ref: '#/definitions/models.ValidatePromoRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Kode promo valid
+          schema:
+            allOf:
+            - $ref: '#/definitions/models.APIResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/models.ValidatePromoResponse'
+              type: object
+        "400":
+          description: Kode promo tidak valid atau tidak memenuhi syarat
+          schema:
+            $ref: '#/definitions/models.APIResponse'
+      summary: Memvalidasi kode promo dan menghitung estimasi potongan harga
+      tags:
+      - Public - Promos
   /refunds/request-otp:
     post:
       consumes:
       - application/json
       description: Meminta kode OTP yang akan dikirimkan ke email pemilik tiket untuk
-        validasi refund.
+        validasi refund sekaligus mengembalikan metadata metode pembayaran awal (paymentMethod,
+        paymentAccount, canAutoFillFromPayment) untuk auto-fill tujuan refund.
       parameters:
       - description: Request Refund OTP Payload
         in: body
@@ -1356,7 +1715,8 @@ paths:
       consumes:
       - application/json
       description: Mengirimkan detail rekening bank dan alasan refund setelah memverifikasi
-        kode OTP.
+        kode OTP, atau memakai useOriginalPaymentMethod=true untuk mengembalikan dana
+        langsung ke e-wallet pembayaran awal.
       parameters:
       - description: Submit Refund Payload
         in: body
@@ -1531,6 +1891,54 @@ paths:
       security:
       - BearerAuth: []
       summary: Mengambil detail 1 pesanan pengguna
+      tags:
+      - User Profile
+  /user/orders/{orderCode}/refund:
+    post:
+      consumes:
+      - application/json
+      description: Memungkinkan pengguna yang telah login mengajukan refund langsung
+        dari dashboard tanpa verifikasi OTP email tambahan. Mendukung useOriginalPaymentMethod=true
+        untuk order e-wallet dan otomatis menyimpan rekening terakhir ke profil pengguna.
+      parameters:
+      - description: Order Code
+        in: path
+        name: orderCode
+        required: true
+        type: string
+      - description: Submit User Refund Payload
+        in: body
+        name: payload
+        required: true
+        schema:
+          $ref: '#/definitions/models.SubmitUserRefundInput'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Pengajuan refund berhasil dikirim
+          schema:
+            allOf:
+            - $ref: '#/definitions/models.APIResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/models.RefundRequestRecord'
+              type: object
+        "400":
+          description: Data tidak lengkap atau tiket tidak memenuhi syarat refund
+          schema:
+            $ref: '#/definitions/models.APIResponse'
+        "403":
+          description: Pesanan bukan milik akun Anda
+          schema:
+            $ref: '#/definitions/models.APIResponse'
+        "404":
+          description: Kode pesanan tidak ditemukan
+          schema:
+            $ref: '#/definitions/models.APIResponse'
+      security:
+      - BearerAuth: []
+      summary: Pengajuan refund langsung 1-klik oleh anggota terautentikasi
       tags:
       - User Profile
   /user/profile:
