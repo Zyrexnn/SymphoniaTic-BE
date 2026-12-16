@@ -311,9 +311,9 @@ func GetUserDashboardSummary(ctx *fiber.Ctx) error {
 
 	err := database.DB.QueryRow(`
 		SELECT
-			COALESCE((SELECT SUM(quantity) FROM orders WHERE (user_id = $1 OR LOWER(user_email) = LOWER($2)) AND UPPER(status) NOT IN ('REFUNDED', 'CANCELLED')), 0),
-			COALESCE((SELECT COUNT(*) FROM orders WHERE (user_id = $1 OR LOWER(user_email) = LOWER($2)) AND UPPER(status) IN ('ISSUED', 'VERIFIED', 'REMINDED')), 0),
-			COALESCE((SELECT COUNT(*) FROM orders WHERE (user_id = $1 OR LOWER(user_email) = LOWER($2)) AND UPPER(status) = 'CHECKED_IN'), 0),
+			COALESCE((SELECT SUM(o.quantity) FROM orders o WHERE (o.user_id = $1 OR LOWER(o.user_email) = LOWER($2)) AND UPPER(o.status) NOT IN ('REFUNDED', 'CANCELLED')), 0),
+			COALESCE((SELECT COUNT(*) FROM orders o JOIN events e ON e.id = o.event_id WHERE (o.user_id = $1 OR LOWER(o.user_email) = LOWER($2)) AND UPPER(o.status) IN ('ISSUED', 'VERIFIED', 'REMINDED') AND e.event_date_time > NOW()), 0),
+			COALESCE((SELECT COUNT(*) FROM orders o JOIN events e ON e.id = o.event_id WHERE (o.user_id = $1 OR LOWER(o.user_email) = LOWER($2)) AND UPPER(o.status) IN ('ISSUED', 'VERIFIED', 'REMINDED', 'CHECKED_IN') AND e.event_date_time <= NOW()), 0),
 			COALESCE((SELECT COUNT(*) FROM refund_requests WHERE LOWER(user_email) = LOWER($2) AND UPPER(status) = 'PENDING'), 0)
 	`, authenticatedUserID, authenticatedUserEmail).Scan(
 		&dashboardSummary.TotalTicketsBought,

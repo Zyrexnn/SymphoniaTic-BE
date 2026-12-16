@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,6 +24,24 @@ type orderRepository struct {
 
 func NewOrderRepository(db *sql.DB) OrderRepository {
 	return &orderRepository{db: db}
+}
+
+func lockUserPurchaseLimit(ctx context.Context, tx *sql.Tx, eventID, email string) error {
+	key := eventID + "|" + strings.ToLower(strings.TrimSpace(email))
+	if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtext($1))", key); err != nil {
+		return fmt.Errorf("gagal mengunci batas pembelian pengguna: %w", err)
+	}
+	return nil
+}
+
+func defaultPaymentExpiry(now time.Time) time.Time {
+	minutes := 15
+	if raw := strings.TrimSpace(os.Getenv("MIDTRANS_EXPIRY_MINUTES")); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
+			minutes = parsed
+		}
+	}
+	return now.Add(time.Duration(minutes) * time.Minute)
 }
 
 func (r *orderRepository) CreateOrder(ctx context.Context, req *models.CreateOrderRequest, authenticatedUserID string) (*models.OrderRecord, error) {
@@ -77,6 +96,10 @@ func (r *orderRepository) CreateOrder(ctx context.Context, req *models.CreateOrd
 
 	if req.UserName == "" && authenticatedUserID != "" {
 		_ = tx.QueryRowContext(ctx, "SELECT name FROM users WHERE id = $1", authenticatedUserID).Scan(&req.UserName)
+	}
+
+	if err := lockUserPurchaseLimit(ctx, tx, req.EventID, req.UserEmail); err != nil {
+		return nil, err
 	}
 
 	// Validasi batas akumulatif per akun/email per konser sebelum mengunci baris kategori tiket.
@@ -342,10 +365,16 @@ func (r *orderRepository) CreateOrder(ctx context.Context, req *models.CreateOrd
 		initialPaidAt = &paidNow
 	}
 
+	defaultExpiry := defaultPaymentExpiry(now)
+	var paymentExpiredAt interface{}
+	if initialStatus == "PENDING_PAYMENT" {
+		paymentExpiredAt = defaultExpiry
+	}
+
 	_, err = tx.ExecContext(ctx, `
-		INSERT INTO orders (id, order_code, user_id, event_id, event_title, artist, venue, date, category_name, quantity, total_price, promo_code, discount_amount, user_name, user_email, qr_code, seat_numbers, attendee_names, checked_in_seats, status, payment_method, payment_account, payment_account_holder, payment_status, paid_at, created_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, '', $19, $20, $21, $22, $23, $24, $25)
-	`, orderID, orderCode, authenticatedUserID, eventID, evtTitle, evtArtist, evtVenue, dateFull, catName, req.Quantity, totalPrice, appliedPromoCode, discountAmount, req.UserName, req.UserEmail, qrCode, seatNumbersStr, attendeeNamesJSON, initialStatus, paymentMethod, paymentAccount, paymentAccountHolder, initialPaymentStatus, initialPaidAt, now)
+		INSERT INTO orders (id, order_code, user_id, event_id, category_id, event_title, artist, venue, date, category_name, quantity, total_price, promo_code, discount_amount, user_name, user_email, qr_code, seat_numbers, attendee_names, checked_in_seats, status, payment_method, payment_account, payment_account_holder, payment_status, paid_at, payment_expired_at, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, '', $20, $21, $22, $23, $24, $25, $26, $27)
+	`, orderID, orderCode, authenticatedUserID, eventID, catID, evtTitle, evtArtist, evtVenue, dateFull, catName, req.Quantity, totalPrice, appliedPromoCode, discountAmount, req.UserName, req.UserEmail, qrCode, seatNumbersStr, attendeeNamesJSON, initialStatus, paymentMethod, paymentAccount, paymentAccountHolder, initialPaymentStatus, initialPaidAt, paymentExpiredAt, now)
 	if err != nil {
 		return nil, fmt.Errorf("gagal membuat data pesanan tiket: %w", err)
 	}
@@ -418,6 +447,9 @@ func (r *orderRepository) CreateOrder(ctx context.Context, req *models.CreateOrd
 		PaymentStatus:        initialPaymentStatus,
 		PaidAt:               initialPaidAt,
 		CreatedAt:            now,
+	}
+	if initialStatus == "PENDING_PAYMENT" {
+		orderRecord.PaymentExpiredAt = &defaultExpiry
 	}
 	models.BuildOrderTickets(orderRecord)
 	return orderRecord, nil
@@ -997,14 +1029,25 @@ func (r *orderRepository) GetAllOrders(ctx context.Context, searchQuery, statusF
 	return allOrders, nil
 }
 
+func releaseCategoryQuotaTx(ctx context.Context, tx *sql.Tx, orderID, eventID, categoryName string, quantity int) error {
+	var categoryID string
+	_ = tx.QueryRowContext(ctx, "SELECT COALESCE(category_id, '') FROM orders WHERE id = $1", orderID).Scan(&categoryID)
+	var err error
+	if strings.TrimSpace(categoryID) != "" {
+		_, err = tx.ExecContext(ctx, "UPDATE ticket_categories SET remaining_quota = remaining_quota + $1 WHERE id = $2", quantity, categoryID)
+	} else {
+		_, err = tx.ExecContext(ctx, "UPDATE ticket_categories SET remaining_quota = remaining_quota + $1 WHERE event_id = $2 AND name = $3", quantity, eventID, categoryName)
+	}
+	if err != nil {
+		return fmt.Errorf("gagal mengembalikan kuota kategori tiket: %w", err)
+	}
+	return nil
+}
+
 func releaseOrderInventoryTx(ctx context.Context, tx *sql.Tx, orderID, eventID, categoryName string, quantity int, promoCode string) error {
 	if quantity > 0 {
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE ticket_categories
-			SET remaining_quota = remaining_quota + $1
-			WHERE event_id = $2 AND name = $3
-		`, quantity, eventID, categoryName); err != nil {
-			return fmt.Errorf("gagal mengembalikan kuota kategori tiket: %w", err)
+		if err := releaseCategoryQuotaTx(ctx, tx, orderID, eventID, categoryName, quantity); err != nil {
+			return err
 		}
 
 		if _, err := tx.ExecContext(ctx, `
@@ -1045,6 +1088,11 @@ func resolveMidtransTransition(currentStatus, transactionStatus, fraudStatus str
 	normalizedPaymentStatus = txStat
 	if txStat == "capture" && fraud == "challenge" {
 		normalizedPaymentStatus = "challenge"
+	}
+
+	if (curr == "CANCELLED" || curr == "EXPIRED") &&
+		(txStat == "settlement" || (txStat == "capture" && (fraud == "" || fraud == "accept"))) {
+		return "PAID_AFTER_CANCEL", normalizedPaymentStatus, true, false
 	}
 
 	// Pesanan yang sudah lunas, dipakai check-in, atau direfund tidak boleh ditimpa oleh notifikasi terlambat atau duplikat
@@ -1113,6 +1161,13 @@ func validateAdminOrderStatusTransition(currentStatus, targetStatus string) erro
 			return nil
 		}
 		return fmt.Errorf("%w: pesanan berstatus CANCELLED tidak dapat diaktifkan kembali menjadi %s", ErrInvalidOrderStatusTransition, target)
+	case "REFUND_REQUESTED":
+		return fmt.Errorf("%w: pesanan REFUND_REQUESTED harus diselesaikan melalui status refund", ErrInvalidOrderStatusTransition)
+	case "PAID_AFTER_CANCEL":
+		if target == "REFUNDED" {
+			return nil
+		}
+		return fmt.Errorf("%w: pesanan PAID_AFTER_CANCEL hanya dapat diubah menjadi REFUNDED setelah dana dikembalikan", ErrInvalidOrderStatusTransition)
 	case "CHECKED_IN":
 		return fmt.Errorf("%w: pesanan yang sudah CHECKED_IN tidak dapat diubah menjadi %s", ErrInvalidOrderStatusTransition, target)
 	default:
@@ -1340,8 +1395,10 @@ func (r *orderRepository) ExpireStalePendingOrderCodes(ctx context.Context, grac
 		SELECT id, order_code, event_id, category_name, quantity, COALESCE(promo_code, '')
 		FROM orders
 		WHERE status = 'PENDING_PAYMENT'
-		  AND payment_expired_at IS NOT NULL
-		  AND payment_expired_at < $1
+		  AND (
+		    (payment_expired_at IS NOT NULL AND payment_expired_at < $1)
+		    OR (payment_expired_at IS NULL AND created_at < $1)
+		  )
 		FOR UPDATE SKIP LOCKED
 	`, cutoff)
 	if err != nil {
@@ -1444,12 +1501,13 @@ func (r *orderRepository) GetAdminDashboardMetrics(ctx context.Context) (*models
 		}
 	}
 
-	// Timeline pendapatan 6 bulan terakhir dengan inisialisasi default 0
+	// Timeline pendapatan 6 bulan kalender terakhir dengan inisialisasi default 0
 	currentTime := time.Now()
+	firstOfCurrentMonth := time.Date(currentTime.Year(), currentTime.Month(), 1, 0, 0, 0, 0, currentTime.Location())
 	for i := 5; i >= 0; i-- {
-		targetMonthTime := currentTime.AddDate(0, -i, 0)
+		targetMonthTime := firstOfCurrentMonth.AddDate(0, -i, 0)
 		metrics.RevenueTimeline[5-i] = models.TimelineStat{
-			Month:   targetMonthTime.Format("Jan"),
+			Month:   targetMonthTime.Format("Jan 2006"),
 			Revenue: 0,
 			Tickets: 0,
 		}
@@ -1457,14 +1515,14 @@ func (r *orderRepository) GetAdminDashboardMetrics(ctx context.Context) (*models
 
 	timelineRows, err := r.db.QueryContext(ctx, `
 		SELECT 
-			TO_CHAR(created_at, 'Mon') as month,
+			TO_CHAR(DATE_TRUNC('month', created_at), 'Mon YYYY') as month,
 			COALESCE(SUM(total_price), 0) as revenue,
 			COALESCE(SUM(quantity), 0) as tickets
 		FROM orders
 		WHERE status IN ('ISSUED', 'VERIFIED', 'REMINDED', 'CHECKED_IN')
-		GROUP BY TO_CHAR(created_at, 'Mon'), DATE_TRUNC('month', created_at)
-		ORDER BY DATE_TRUNC('month', created_at)
-		LIMIT 6
+		  AND created_at >= DATE_TRUNC('month', NOW()) - INTERVAL '5 months'
+		GROUP BY DATE_TRUNC('month', created_at)
+		ORDER BY DATE_TRUNC('month', created_at) ASC
 	`)
 	if err == nil {
 		defer timelineRows.Close()
@@ -1527,9 +1585,9 @@ func (r *orderRepository) GetUserDashboardSummary(ctx context.Context, userID, u
 
 	err := r.db.QueryRowContext(ctx, `
 		SELECT
-			COALESCE((SELECT SUM(quantity) FROM orders WHERE (user_id = $1 OR LOWER(user_email) = LOWER($2)) AND UPPER(status) NOT IN ('REFUNDED', 'CANCELLED')), 0),
-			COALESCE((SELECT COUNT(*) FROM orders WHERE (user_id = $1 OR LOWER(user_email) = LOWER($2)) AND UPPER(status) IN ('ISSUED', 'VERIFIED', 'REMINDED')), 0),
-			COALESCE((SELECT COUNT(*) FROM orders WHERE (user_id = $1 OR LOWER(user_email) = LOWER($2)) AND UPPER(status) = 'CHECKED_IN'), 0),
+			COALESCE((SELECT SUM(o.quantity) FROM orders o WHERE (o.user_id = $1 OR LOWER(o.user_email) = LOWER($2)) AND UPPER(o.status) NOT IN ('REFUNDED', 'CANCELLED')), 0),
+			COALESCE((SELECT COUNT(*) FROM orders o JOIN events e ON e.id = o.event_id WHERE (o.user_id = $1 OR LOWER(o.user_email) = LOWER($2)) AND UPPER(o.status) IN ('ISSUED', 'VERIFIED', 'REMINDED') AND e.event_date_time > NOW()), 0),
+			COALESCE((SELECT COUNT(*) FROM orders o JOIN events e ON e.id = o.event_id WHERE (o.user_id = $1 OR LOWER(o.user_email) = LOWER($2)) AND UPPER(o.status) IN ('ISSUED', 'VERIFIED', 'REMINDED', 'CHECKED_IN') AND e.event_date_time <= NOW()), 0),
 			COALESCE((SELECT COUNT(*) FROM refund_requests WHERE LOWER(user_email) = LOWER($2) AND UPPER(status) = 'PENDING'), 0)
 	`, userID, userEmail).Scan(
 		&summary.TotalTicketsBought,
