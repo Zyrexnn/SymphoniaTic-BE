@@ -448,6 +448,9 @@ func (c *RefundController) AdminUpdateRefundStatus(ctx *fiber.Ctx) error {
 				Message: "Data refund tidak ditemukan",
 			})
 		}
+		if errors.Is(err, repositories.ErrInvalidOrderStatusTransition) {
+			return utils.ResponseBadRequest(ctx, err.Error())
+		}
 		return ctx.Status(fiber.StatusInternalServerError).JSON(models.APIResponse{
 			Success: false,
 			Message: "Gagal memperbarui status refund",
@@ -588,4 +591,56 @@ func (c *RefundController) AdminBatchRefundByEvent(ctx *fiber.Ctx) error {
 	}
 
 	return utils.ResponseOK(ctx, "Batch refund massal berhasil diproses", result)
+}
+
+func (c *RefundController) WithdrawRefund(ctx *fiber.Ctx) error {
+	orderCode := strings.TrimSpace(ctx.Params("orderCode"))
+	if orderCode == "" {
+		return utils.ResponseBadRequest(ctx, "Kode pesanan wajib diisi")
+	}
+
+	authenticatedUserID, _ := ctx.Locals("user_id").(string)
+	authenticatedUserEmail, _ := ctx.Locals("user_email").(string)
+	if authenticatedUserID == "" {
+		rawAuthHeader := ctx.Get("Authorization")
+		if rawAuthHeader != "" && strings.HasPrefix(rawAuthHeader, "Bearer ") {
+			rawBearerToken := strings.TrimPrefix(rawAuthHeader, "Bearer ")
+			if claims, err := utils.ValidateUserToken(rawBearerToken); err == nil && claims != nil {
+				authenticatedUserID = claims.UserID
+				authenticatedUserEmail = claims.Email
+			}
+		}
+	}
+
+	var guestEmail string
+	if authenticatedUserID != "" {
+		guestEmail = strings.TrimSpace(strings.ToLower(authenticatedUserEmail))
+	} else {
+		var req models.WithdrawRefundRequest
+		_ = ctx.BodyParser(&req)
+		guestEmail = strings.TrimSpace(strings.ToLower(req.Email))
+	}
+
+	if authenticatedUserID == "" && guestEmail == "" {
+		return utils.ResponseBadRequest(ctx, "Email pemesan atau sesi login diperlukan untuk membatalkan pengajuan refund.")
+	}
+
+	withdrawn, err := c.repo.WithdrawRefund(ctx.Context(), orderCode, authenticatedUserID, guestEmail)
+	if err != nil {
+		if errors.Is(err, repositories.ErrNotFound) {
+			return utils.ResponseNotFound(ctx, "Pengajuan refund untuk pesanan ini tidak ditemukan")
+		}
+		if errors.Is(err, repositories.ErrOrderNotOwned) {
+			return ctx.Status(fiber.StatusForbidden).JSON(models.APIResponse{
+				Success: false,
+				Message: "Pengajuan refund ini tidak cocok dengan akun atau email Anda.",
+			})
+		}
+		if errors.Is(err, repositories.ErrRefundCannotBeWithdrawn) {
+			return utils.ResponseBadRequest(ctx, err.Error())
+		}
+		return utils.ResponseInternalError(ctx, "Gagal membatalkan pengajuan refund", err)
+	}
+
+	return utils.ResponseOK(ctx, "Pengajuan refund berhasil dibatalkan. Tiket Anda kembali aktif dan dapat digunakan untuk konser.", withdrawn)
 }

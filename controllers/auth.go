@@ -260,11 +260,13 @@ func PasswordLogin(ctx *fiber.Ctx) error {
 
 	err := database.DB.QueryRow(`
 		SELECT id, email, name, phone, password_hash, role, is_verified,
+		       COALESCE(email_promo_opt_out, FALSE),
 		       COALESCE(default_refund_bank, ''), COALESCE(default_refund_account, ''), COALESCE(default_refund_holder, ''),
 		       created_at, updated_at
 		FROM users WHERE email = $1
 	`, loginReq.Email).Scan(
 		&userAccount.ID, &userAccount.Email, &userAccount.Name, &userAccount.Phone, &storedPasswordHash, &userAccount.Role, &userAccount.IsVerified,
+		&userAccount.EmailPromoOptOut,
 		&userAccount.DefaultRefundBank, &userAccount.DefaultRefundAccount, &userAccount.DefaultRefundHolder,
 		&userAccount.CreatedAt, &userAccount.UpdatedAt,
 	)
@@ -344,11 +346,13 @@ func VerifyLoginOTP(ctx *fiber.Ctx) error {
 	var userAccount models.UserRecord
 	err = database.DB.QueryRow(`
 		SELECT id, email, name, phone, role, is_verified,
+		       COALESCE(email_promo_opt_out, FALSE),
 		       COALESCE(default_refund_bank, ''), COALESCE(default_refund_account, ''), COALESCE(default_refund_holder, ''),
 		       created_at, updated_at
 		FROM users WHERE email = $1
 	`, loginVerifyReq.Email).Scan(
 		&userAccount.ID, &userAccount.Email, &userAccount.Name, &userAccount.Phone, &userAccount.Role, &userAccount.IsVerified,
+		&userAccount.EmailPromoOptOut,
 		&userAccount.DefaultRefundBank, &userAccount.DefaultRefundAccount, &userAccount.DefaultRefundHolder,
 		&userAccount.CreatedAt, &userAccount.UpdatedAt,
 	)
@@ -509,11 +513,13 @@ func GetMyProfile(ctx *fiber.Ctx) error {
 	var userAccount models.UserRecord
 	err := database.DB.QueryRow(`
 		SELECT id, email, name, phone, role, is_verified,
+		       COALESCE(email_promo_opt_out, FALSE),
 		       COALESCE(default_refund_bank, ''), COALESCE(default_refund_account, ''), COALESCE(default_refund_holder, ''),
 		       created_at, updated_at
 		FROM users WHERE id = $1
 	`, authenticatedUserID).Scan(
 		&userAccount.ID, &userAccount.Email, &userAccount.Name, &userAccount.Phone, &userAccount.Role, &userAccount.IsVerified,
+		&userAccount.EmailPromoOptOut,
 		&userAccount.DefaultRefundBank, &userAccount.DefaultRefundAccount, &userAccount.DefaultRefundHolder,
 		&userAccount.CreatedAt, &userAccount.UpdatedAt,
 	)

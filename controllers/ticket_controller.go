@@ -8,6 +8,7 @@ import (
 
 	"github.com/Zyrexnn/SymphoniaTic-be/models"
 	"github.com/Zyrexnn/SymphoniaTic-be/repositories"
+	"github.com/Zyrexnn/SymphoniaTic-be/utils"
 	"github.com/gofiber/fiber/v2"
 )
 
@@ -212,4 +213,30 @@ func (c *TicketController) GetAttendanceSummary(ctx *fiber.Ctx) error {
 		Message: "Ringkasan kehadiran gate berhasil dimuat",
 		Data:    summary,
 	})
+}
+
+func (c *TicketController) RevertCheckIn(ctx *fiber.Ctx) error {
+	var req models.CheckInRequest
+	_ = ctx.BodyParser(&req)
+
+	code := strings.TrimSpace(req.Code)
+	if code == "" {
+		code = strings.TrimSpace(req.OrderCode)
+	}
+	if code == "" {
+		return utils.ResponseBadRequest(ctx, "Kode pesanan wajib diisi untuk membatalkan check-in")
+	}
+
+	updatedOrder, err := c.repo.RevertCheckIn(ctx.Context(), code)
+	if err != nil {
+		if errors.Is(err, repositories.ErrNotFound) {
+			return utils.ResponseNotFound(ctx, "Kode pesanan tidak ditemukan")
+		}
+		if errors.Is(err, repositories.ErrTicketNotCheckedIn) || errors.Is(err, repositories.ErrTicketInvalid) {
+			return utils.ResponseBadRequest(ctx, err.Error())
+		}
+		return utils.ResponseInternalError(ctx, "Gagal membatalkan status check-in tiket", err)
+	}
+
+	return utils.ResponseOK(ctx, "Status check-in tiket berhasil dibatalkan. Tiket kembali aktif (ISSUED).", updatedOrder)
 }

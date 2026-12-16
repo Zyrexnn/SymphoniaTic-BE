@@ -2,6 +2,7 @@ package controllers
 
 import (
 	"database/sql"
+	"fmt"
 	"strings"
 
 	"github.com/Zyrexnn/SymphoniaTic-be/database"
@@ -184,9 +185,34 @@ func UpdateUserProfile(ctx *fiber.Ctx) error {
 		return utils.ResponseBadRequest(ctx, "Nama lengkap tidak boleh kosong.")
 	}
 
-	updateResult, err := database.DB.Exec(`
-		UPDATE users SET name = $1, phone = $2, updated_at = NOW() WHERE id = $3
-	`, updateProfileReq.Name, updateProfileReq.Phone, authenticatedUserID)
+	setClauses := []string{"name = $1", "phone = $2", "updated_at = NOW()"}
+	args := []interface{}{updateProfileReq.Name, updateProfileReq.Phone}
+	argIdx := 3
+
+	if updateProfileReq.DefaultRefundBank != nil {
+		setClauses = append(setClauses, fmt.Sprintf("default_refund_bank = $%d", argIdx))
+		args = append(args, strings.TrimSpace(*updateProfileReq.DefaultRefundBank))
+		argIdx++
+	}
+	if updateProfileReq.DefaultRefundAccount != nil {
+		setClauses = append(setClauses, fmt.Sprintf("default_refund_account = $%d", argIdx))
+		args = append(args, strings.TrimSpace(*updateProfileReq.DefaultRefundAccount))
+		argIdx++
+	}
+	if updateProfileReq.DefaultRefundHolder != nil {
+		setClauses = append(setClauses, fmt.Sprintf("default_refund_holder = $%d", argIdx))
+		args = append(args, strings.TrimSpace(*updateProfileReq.DefaultRefundHolder))
+		argIdx++
+	}
+	if updateProfileReq.EmailPromoOptOut != nil {
+		setClauses = append(setClauses, fmt.Sprintf("email_promo_opt_out = $%d", argIdx))
+		args = append(args, *updateProfileReq.EmailPromoOptOut)
+		argIdx++
+	}
+
+	args = append(args, authenticatedUserID)
+	updateQuery := fmt.Sprintf("UPDATE users SET %s WHERE id = $%d", strings.Join(setClauses, ", "), argIdx)
+	updateResult, err := database.DB.Exec(updateQuery, args...)
 
 	if err != nil {
 		return utils.ResponseInternalError(ctx, "Gagal memperbarui profil pengguna.", err)
@@ -200,12 +226,14 @@ func UpdateUserProfile(ctx *fiber.Ctx) error {
 	var updatedUserProfile models.UserRecord
 	_ = database.DB.QueryRow(`
 		SELECT id, email, name, phone, role, is_verified,
+		       COALESCE(email_promo_opt_out, FALSE),
 		       COALESCE(default_refund_bank, ''), COALESCE(default_refund_account, ''), COALESCE(default_refund_holder, ''),
 		       created_at, updated_at
 		FROM users WHERE id = $1
 	`, authenticatedUserID).Scan(
 		&updatedUserProfile.ID, &updatedUserProfile.Email, &updatedUserProfile.Name, &updatedUserProfile.Phone,
 		&updatedUserProfile.Role, &updatedUserProfile.IsVerified,
+		&updatedUserProfile.EmailPromoOptOut,
 		&updatedUserProfile.DefaultRefundBank, &updatedUserProfile.DefaultRefundAccount, &updatedUserProfile.DefaultRefundHolder,
 		&updatedUserProfile.CreatedAt, &updatedUserProfile.UpdatedAt,
 	)

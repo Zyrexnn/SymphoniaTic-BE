@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -156,6 +157,7 @@ func setupRouterWithStaff(
 	api.Get("/events/:id", eventCtrl.GetEventByID)
 	api.Get("/events/:id/seats", eventCtrl.GetEventSeats)
 	api.Post("/orders", orderRateLimiter, orderCtrl.CreateOrder)
+	api.Post("/orders/:orderCode/cancel", lookupRateLimiter, orderCtrl.CancelOrder)
 	api.Post("/orders/:orderCode/sync-payment", lookupRateLimiter, paymentCtrl.SyncOrderPaymentStatus)
 	api.Post("/orders/:orderCode/sandbox-simulate", lookupRateLimiter, paymentCtrl.SimulateSandboxPayment)
 	api.Post("/payments/midtrans/notification", webhookRateLimiter, paymentCtrl.HandleMidtransNotification)
@@ -167,6 +169,7 @@ func setupRouterWithStaff(
 	api.Post("/refunds/request-otp", refundRateLimiter, refundCtrl.RequestRefundOTP)
 	api.Post("/refunds/submit", refundRateLimiter, refundCtrl.SubmitRefund)
 	api.Post("/refunds/status", lookupRateLimiter, refundCtrl.GetRefundStatus)
+	api.Post("/refunds/:orderCode/withdraw", refundRateLimiter, refundCtrl.WithdrawRefund)
 
 	// User Authentication Endpoints
 	auth := api.Group("/auth")
@@ -184,7 +187,11 @@ func setupRouterWithStaff(
 	userGroup := api.Group("/user", middleware.RequireUserAuth)
 	userGroup.Get("/orders", controllers.GetUserOrders)
 	userGroup.Get("/orders/:orderCode", controllers.GetUserOrderByCode)
+	userGroup.Post("/orders/:orderCode/cancel", orderCtrl.CancelOrder)
+	userGroup.Post("/orders/:orderCode/resend-eticket", orderCtrl.ResendETicket)
+	userGroup.Patch("/orders/:orderCode/attendees", orderCtrl.UpdateAttendeeNames)
 	userGroup.Post("/orders/:orderCode/refund", refundCtrl.SubmitUserRefund)
+	userGroup.Post("/orders/:orderCode/refund/withdraw", refundCtrl.WithdrawRefund)
 	userGroup.Put("/profile", controllers.UpdateUserProfile)
 	userGroup.Post("/change-password", controllers.ChangeUserPassword)
 	userGroup.Get("/dashboard-summary", controllers.GetUserDashboardSummary)
@@ -229,6 +236,7 @@ func setupRouterWithStaff(
 	admin.Get("/orders", requireGateOrAdmin, orderCtrl.GetAllOrders)
 	admin.Patch("/orders/:id/status", requireAdminOnly, orderCtrl.UpdateOrderStatus)
 	admin.Post("/tickets/checkin", requireGateOrAdmin, ticketCtrl.CheckInTicket)
+	admin.Post("/tickets/undo-checkin", requireGateOrAdmin, ticketCtrl.RevertCheckIn)
 	admin.Get("/tickets/attendance-summary", requireGateOrAdmin, ticketCtrl.GetAttendanceSummary)
 
 	admin.Get("/refunds", requireAdminOnly, refundCtrl.AdminGetAllRefunds)
@@ -282,7 +290,8 @@ func main() {
 
 	controllers.InitDefaultControllers(database.DB, &cfg.Auth)
 
-	go startPendingOrderExpirySweeper(schedulerCtx, orderRepo, 1*time.Minute)
+	midtransSvc := services.NewMidtransServiceFromEnv()
+	go startPendingOrderExpirySweeper(schedulerCtx, orderRepo, midtransSvc, 1*time.Minute)
 
 	app := setupRouterWithStaff(cfg, eventRepo, orderRepo, refundRepo, promoRepo, staffRepo, secRepo)
 
@@ -311,7 +320,7 @@ func main() {
 	log.Println("Server berhasil dihentikan dengan aman.")
 }
 
-func startPendingOrderExpirySweeper(ctx context.Context, orderRepo repositories.OrderRepository, interval time.Duration) {
+func startPendingOrderExpirySweeper(ctx context.Context, orderRepo repositories.OrderRepository, midtransSvc services.MidtransService, interval time.Duration) {
 	if orderRepo == nil || interval <= 0 {
 		return
 	}
@@ -324,14 +333,23 @@ func startPendingOrderExpirySweeper(ctx context.Context, orderRepo repositories.
 			return
 		case <-ticker.C:
 			sweepCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-			expiredCount, err := orderRepo.ExpireStalePendingOrders(sweepCtx, 1*time.Minute)
+			expiredCodes, err := orderRepo.ExpireStalePendingOrderCodes(sweepCtx, 1*time.Minute)
 			cancel()
 			if err != nil {
 				log.Printf("[MIDTRANS-SWEEPER] Gagal membersihkan pesanan kedaluwarsa: %v", err)
 				continue
 			}
-			if expiredCount > 0 {
-				log.Printf("[MIDTRANS-SWEEPER] Berhasil melepaskan %d pesanan PENDING_PAYMENT yang melewati batas waktu.", expiredCount)
+			if len(expiredCodes) > 0 {
+				if midtransSvc != nil && midtransSvc.IsConfigured() {
+					for _, code := range expiredCodes {
+						expCtx, expCancel := context.WithTimeout(ctx, 5*time.Second)
+						if expErr := midtransSvc.ExpireTransaction(expCtx, code); expErr != nil && !errors.Is(expErr, services.ErrMidtransTransactionNotFound) {
+							log.Printf("[MIDTRANS-SWEEPER] Peringatan expire Midtrans order=%s: %v", code, expErr)
+						}
+						expCancel()
+					}
+				}
+				log.Printf("[MIDTRANS-SWEEPER] Berhasil melepaskan %d pesanan PENDING_PAYMENT yang melewati batas waktu.", len(expiredCodes))
 			}
 		}
 	}

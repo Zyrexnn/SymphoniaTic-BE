@@ -480,6 +480,8 @@ func classifyAdminAuditAction(method, path string) (string, string) {
 		return "UPDATE_ORDER_STATUS", "order"
 	case strings.Contains(path, "/tickets/checkin"):
 		return "TICKET_CHECKIN", "ticket"
+	case strings.Contains(path, "/tickets/undo-checkin"):
+		return "TICKET_UNDO_CHECKIN", "ticket"
 	case strings.Contains(path, "/refunds") && strings.Contains(path, "/status"):
 		return "UPDATE_REFUND_STATUS", "refund"
 	case strings.Contains(path, "/promos") && strings.Contains(path, "/toggle-active"):

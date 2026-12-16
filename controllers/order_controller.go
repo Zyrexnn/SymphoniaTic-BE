@@ -236,6 +236,13 @@ func (c *OrderController) UpdateOrderStatus(ctx *fiber.Ctx) error {
 		})
 	}
 
+	var preOrderCode string
+	if strings.EqualFold(strings.TrimSpace(updateStatusReq.Status), "CANCELLED") && c.midtransSvc != nil && c.midtransSvc.IsConfigured() {
+		if existingOrd, fetchErr := c.repo.GetOrderByID(ctx.Context(), orderID); fetchErr == nil && existingOrd != nil && strings.EqualFold(existingOrd.Status, "PENDING_PAYMENT") {
+			preOrderCode = existingOrd.OrderCode
+		}
+	}
+
 	err := c.repo.UpdateOrderStatus(ctx.Context(), orderID, updateStatusReq.Status)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
@@ -254,6 +261,12 @@ func (c *OrderController) UpdateOrderStatus(ctx *fiber.Ctx) error {
 		})
 	}
 
+	if preOrderCode != "" {
+		if cancelErr := c.midtransSvc.CancelTransaction(ctx.Context(), preOrderCode); cancelErr != nil && !errors.Is(cancelErr, services.ErrMidtransTransactionNotFound) {
+			log.Printf("[MIDTRANS-CANCEL] Peringatan cancel transaksi Midtrans order=%s: %v", preOrderCode, cancelErr)
+		}
+	}
+
 	// Mengirimkan notifikasi email pengingat acara jika status diubah menjadi REMINDED atau REMINDER
 	if strings.ToUpper(strings.TrimSpace(updateStatusReq.Status)) == "REMINDED" || strings.ToUpper(strings.TrimSpace(updateStatusReq.Status)) == "REMINDER" {
 		ord, fetchErr := c.repo.GetOrderByID(ctx.Context(), orderID)
@@ -266,4 +279,151 @@ func (c *OrderController) UpdateOrderStatus(ctx *fiber.Ctx) error {
 		Success: true,
 		Message: fmt.Sprintf("Status pesanan berhasil diperbarui menjadi %s", updateStatusReq.Status),
 	})
+}
+
+func (c *OrderController) CancelOrder(ctx *fiber.Ctx) error {
+	orderCode := strings.TrimSpace(ctx.Params("orderCode"))
+	if orderCode == "" {
+		return utils.ResponseBadRequest(ctx, "Kode pesanan wajib diisi")
+	}
+
+	authenticatedUserID, _ := ctx.Locals("user_id").(string)
+	authenticatedUserEmail, _ := ctx.Locals("user_email").(string)
+	if authenticatedUserID == "" {
+		rawAuthHeader := ctx.Get("Authorization")
+		if rawAuthHeader != "" && strings.HasPrefix(rawAuthHeader, "Bearer ") {
+			rawBearerToken := strings.TrimPrefix(rawAuthHeader, "Bearer ")
+			if claims, err := utils.ValidateUserToken(rawBearerToken); err == nil && claims != nil {
+				authenticatedUserID = claims.UserID
+				authenticatedUserEmail = claims.Email
+			}
+		}
+	}
+
+	var guestEmail string
+	if authenticatedUserID != "" {
+		// Untuk user terautentikasi, selalu gunakan email dari klaim JWT agar input body tidak dapat menyamar sebagai pengguna lain
+		guestEmail = strings.TrimSpace(strings.ToLower(authenticatedUserEmail))
+	} else {
+		var req models.CancelOrderRequest
+		_ = ctx.BodyParser(&req)
+		guestEmail = strings.TrimSpace(strings.ToLower(req.Email))
+	}
+
+	if authenticatedUserID == "" && guestEmail == "" {
+		return utils.ResponseBadRequest(ctx, "Email pemesan atau sesi login diperlukan untuk membatalkan pesanan.")
+	}
+
+	cancelledOrder, err := c.repo.CancelPendingOrder(ctx.Context(), orderCode, authenticatedUserID, guestEmail)
+	if err != nil {
+		if errors.Is(err, repositories.ErrNotFound) {
+			return utils.ResponseNotFound(ctx, "Pesanan tidak ditemukan")
+		}
+		if errors.Is(err, repositories.ErrOrderNotOwned) {
+			return ctx.Status(fiber.StatusForbidden).JSON(models.APIResponse{
+				Success: false,
+				Message: "Pesanan ini tidak cocok dengan akun atau email yang Anda masukkan.",
+			})
+		}
+		if errors.Is(err, repositories.ErrOrderCannotBeCancelled) {
+			return utils.ResponseBadRequest(ctx, "Pesanan tidak dapat dibatalkan karena statusnya sudah bukan menunggu pembayaran.")
+		}
+		return utils.ResponseInternalError(ctx, "Gagal membatalkan pesanan", err)
+	}
+
+	if c.midtransSvc != nil && c.midtransSvc.IsConfigured() {
+		if cancelErr := c.midtransSvc.CancelTransaction(ctx.Context(), cancelledOrder.OrderCode); cancelErr != nil && !errors.Is(cancelErr, services.ErrMidtransTransactionNotFound) {
+			log.Printf("[MIDTRANS-CANCEL] Peringatan cancel transaksi Midtrans order=%s: %v", cancelledOrder.OrderCode, cancelErr)
+		}
+	}
+
+	return utils.ResponseOK(ctx, "Pesanan berhasil dibatalkan. Kuota tiket, kursi, dan promo telah dilepaskan kembali.", *cancelledOrder)
+}
+
+func (c *OrderController) ResendETicket(ctx *fiber.Ctx) error {
+	authenticatedUserID, _ := ctx.Locals("user_id").(string)
+	authenticatedUserEmail, _ := ctx.Locals("user_email").(string)
+	if authenticatedUserID == "" && authenticatedUserEmail == "" {
+		return utils.ResponseUnauthorized(ctx, "Sesi login tidak valid")
+	}
+
+	orderCode := strings.TrimSpace(ctx.Params("orderCode"))
+	if orderCode == "" {
+		return utils.ResponseBadRequest(ctx, "Kode pesanan wajib diisi")
+	}
+
+	orderRecord, err := c.repo.GetUserOrderByCode(ctx.Context(), orderCode, authenticatedUserID, authenticatedUserEmail)
+	if err != nil {
+		if errors.Is(err, repositories.ErrNotFound) {
+			return utils.ResponseNotFound(ctx, "Pesanan tidak ditemukan atau bukan milik akun Anda")
+		}
+		return utils.ResponseInternalError(ctx, "Gagal mengambil data pesanan", err)
+	}
+
+	normStatus := strings.ToUpper(strings.TrimSpace(orderRecord.Status))
+	if normStatus != "ISSUED" && normStatus != "VERIFIED" && normStatus != "REMINDED" {
+		return utils.ResponseBadRequest(ctx, "E-Ticket hanya dapat dikirim ulang untuk tiket yang sudah lunas dan aktif.")
+	}
+
+	services.SendETicketEmail(*orderRecord)
+	return utils.ResponseOK(ctx, fmt.Sprintf("E-Ticket berhasil dikirim ulang ke alamat email %s.", orderRecord.UserEmail), nil)
+}
+
+func (c *OrderController) UpdateAttendeeNames(ctx *fiber.Ctx) error {
+	authenticatedUserID, _ := ctx.Locals("user_id").(string)
+	if authenticatedUserID == "" {
+		return utils.ResponseUnauthorized(ctx, "Sesi login tidak valid")
+	}
+
+	orderCode := strings.TrimSpace(ctx.Params("orderCode"))
+	if orderCode == "" {
+		return utils.ResponseBadRequest(ctx, "Kode pesanan wajib diisi")
+	}
+
+	var req models.UpdateAttendeeNamesRequest
+	if err := ctx.BodyParser(&req); err != nil {
+		return utils.ResponseBadRequest(ctx, "Format data nama pemegang tiket tidak valid")
+	}
+
+	cleaned := make([]string, 0, len(req.AttendeeNames))
+	for _, n := range req.AttendeeNames {
+		trimmed := strings.TrimSpace(n)
+		if trimmed == "" {
+			return utils.ResponseBadRequest(ctx, "Semua nama pemegang tiket wajib diisi")
+		}
+		cleaned = append(cleaned, trimmed)
+	}
+	if len(cleaned) == 0 {
+		return utils.ResponseBadRequest(ctx, "Minimal satu nama pemegang tiket wajib diisi")
+	}
+
+	existingOrder, err := c.repo.GetOrderByCode(ctx.Context(), orderCode)
+	if err != nil {
+		if errors.Is(err, repositories.ErrNotFound) {
+			return utils.ResponseNotFound(ctx, "Pesanan tidak ditemukan")
+		}
+		return utils.ResponseInternalError(ctx, "Gagal memeriksa pesanan", err)
+	}
+	if existingOrder.Quantity > 0 && len(cleaned) != existingOrder.Quantity {
+		return utils.ResponseBadRequest(ctx, fmt.Sprintf("Jumlah nama pemegang tiket harus sesuai dengan jumlah tiket (%d).", existingOrder.Quantity))
+	}
+
+	updated, err := c.repo.UpdateAttendeeNames(ctx.Context(), orderCode, authenticatedUserID, strings.Join(cleaned, ", "))
+	if err != nil {
+		if errors.Is(err, repositories.ErrNotFound) {
+			return utils.ResponseNotFound(ctx, "Pesanan tidak ditemukan")
+		}
+		if errors.Is(err, repositories.ErrOrderNotOwned) {
+			return ctx.Status(fiber.StatusForbidden).JSON(models.APIResponse{
+				Success: false,
+				Message: "Anda tidak memiliki izin mengubah pesanan ini",
+			})
+		}
+		if errors.Is(err, repositories.ErrInvalidOrderStatusTransition) {
+			return utils.ResponseBadRequest(ctx, err.Error())
+		}
+		return utils.ResponseInternalError(ctx, "Gagal memperbarui nama pemegang tiket", err)
+	}
+
+	return utils.ResponseOK(ctx, "Nama pemegang tiket berhasil diperbarui.", *updated)
 }
