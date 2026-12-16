@@ -4,6 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
+	"os"
+	"strconv"
 	"strings"
 
 	"github.com/Zyrexnn/SymphoniaTic-be/models"
@@ -62,6 +65,20 @@ func (c *PaymentController) HandleMidtransNotification(ctx *fiber.Ctx) error {
 		})
 	}
 
+	existingOrder, orderErr := c.repo.GetOrderByCode(ctx.Context(), notif.OrderID)
+	if orderErr != nil {
+		if errors.Is(orderErr, repositories.ErrNotFound) {
+			log.Printf("[MIDTRANS-WEBHOOK] Pesanan tidak ditemukan untuk order=%s status=%s", notif.OrderID, notif.TransactionStatus)
+			return utils.ResponseOK(ctx, "Notifikasi diterima, namun pesanan tidak ditemukan pada sistem.", nil)
+		}
+		return utils.ResponseInternalError(ctx, "Gagal memverifikasi nominal pesanan", orderErr)
+	}
+	grossAmount, parseErr := strconv.ParseFloat(strings.TrimSpace(notif.GrossAmount), 64)
+	if parseErr != nil || math.Abs(grossAmount-existingOrder.TotalPrice) > 0.01 {
+		log.Printf("[MIDTRANS-WEBHOOK] Nominal tidak cocok order=%s gross=%s total=%.2f", notif.OrderID, notif.GrossAmount, existingOrder.TotalPrice)
+		return utils.ResponseBadRequest(ctx, "Nominal pembayaran tidak sesuai dengan total pesanan")
+	}
+
 	orderRecord, justIssued, err := c.repo.ProcessMidtransPaymentUpdate(ctx.Context(), &notif)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
@@ -74,6 +91,9 @@ func (c *PaymentController) HandleMidtransNotification(ctx *fiber.Ctx) error {
 
 	log.Printf("[MIDTRANS-WEBHOOK] order=%s payment_type=%s tx_status=%s fraud=%s -> local_status=%s just_issued=%v",
 		notif.OrderID, notif.PaymentType, notif.TransactionStatus, notif.FraudStatus, orderRecord.Status, justIssued)
+	if strings.EqualFold(orderRecord.Status, "PAID_AFTER_CANCEL") {
+		log.Printf("[MIDTRANS-LATE-PAYMENT] Pembayaran diterima setelah pesanan dibatalkan/kedaluwarsa order=%s; perlu tindak lanjut refund manual", orderRecord.OrderCode)
+	}
 
 	if justIssued && orderRecord != nil {
 		services.SendETicketEmail(*orderRecord)
@@ -191,6 +211,12 @@ func (c *PaymentController) SimulateSandboxPayment(ctx *fiber.Ctx) error {
 			Message: "Simulasi pembayaran sandbox dinonaktifkan pada mode produksi.",
 		})
 	}
+	if !isSandboxSimulationAllowed() {
+		return ctx.Status(fiber.StatusForbidden).JSON(models.APIResponse{
+			Success: false,
+			Message: "Simulasi pembayaran sandbox dinonaktifkan. Setel ALLOW_SANDBOX_SIMULATION=true hanya pada lingkungan pengujian.",
+		})
+	}
 
 	orderCode := strings.TrimSpace(ctx.Params("orderCode"))
 	if orderCode == "" {
@@ -259,6 +285,10 @@ func (c *PaymentController) SimulateSandboxPayment(ctx *fiber.Ctx) error {
 		Message: message,
 		Data:    *updatedOrder,
 	})
+}
+
+func isSandboxSimulationAllowed() bool {
+	return strings.EqualFold(strings.TrimSpace(os.Getenv("ALLOW_SANDBOX_SIMULATION")), "true")
 }
 
 func sandboxPaymentTypeFromMethod(method string) string {

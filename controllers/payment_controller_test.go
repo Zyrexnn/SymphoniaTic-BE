@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -119,6 +120,9 @@ func TestPaymentController_HandleMidtransNotification(t *testing.T) {
 	t.Run("Menerima settlement valid dan memproses update idempoten (200 OK)", func(t *testing.T) {
 		var processedCount int
 		mockRepo := &repositories.MockOrderRepository{
+			GetOrderByCodeFunc: func(ctx context.Context, code string) (*models.OrderRecord, error) {
+				return &models.OrderRecord{ID: "ord-1", OrderCode: code, TotalPrice: 500000, Status: "PENDING_PAYMENT"}, nil
+			},
 			ProcessMidtransPaymentUpdateFunc: func(ctx context.Context, notif *services.MidtransNotification) (*models.OrderRecord, bool, error) {
 				processedCount++
 				return &models.OrderRecord{
@@ -156,6 +160,40 @@ func TestPaymentController_HandleMidtransNotification(t *testing.T) {
 		}
 		if processedCount != 2 {
 			t.Fatalf("Ekspektasi 2 panggilan repo, dapat %d", processedCount)
+		}
+	})
+
+	t.Run("Menolak notifikasi dengan gross_amount tidak cocok (400)", func(t *testing.T) {
+		processCalled := false
+		mockRepo := &repositories.MockOrderRepository{
+			GetOrderByCodeFunc: func(ctx context.Context, code string) (*models.OrderRecord, error) {
+				return &models.OrderRecord{ID: "ord-1", OrderCode: code, TotalPrice: 150000, Status: "PENDING_PAYMENT"}, nil
+			},
+			ProcessMidtransPaymentUpdateFunc: func(ctx context.Context, notif *services.MidtransNotification) (*models.OrderRecord, bool, error) {
+				processCalled = true
+				return &models.OrderRecord{OrderCode: notif.OrderID, Status: "ISSUED"}, true, nil
+			},
+		}
+		mockMidtrans := &mockMidtransService{
+			configured: true,
+			verifySigFunc: func(notif *services.MidtransNotification) bool { return true },
+		}
+		app := fiber.New()
+		payCtrl := controllers.NewPaymentController(mockRepo, mockMidtrans)
+		app.Post("/api/v1/payments/midtrans/notification", payCtrl.HandleMidtransNotification)
+
+		body := `{"order_id":"SYM-1","status_code":"200","gross_amount":"50000.00","transaction_status":"settlement","fraud_status":"accept"}`
+		req := httptest.NewRequest("POST", "/api/v1/payments/midtrans/notification", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := app.Test(req, -1)
+		if err != nil {
+			t.Fatalf("request gagal: %v", err)
+		}
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("ekspektasi 400, dapat %d", resp.StatusCode)
+		}
+		if processCalled {
+			t.Fatal("ProcessMidtransPaymentUpdate tidak boleh dipanggil saat nominal tidak cocok")
 		}
 	})
 }
@@ -416,6 +454,25 @@ func TestOrderController_CreateOrder_WithMidtrans(t *testing.T) {
 }
 
 func TestPaymentController_SimulateSandboxPayment(t *testing.T) {
+	t.Run("Menolak simulasi bila ALLOW_SANDBOX_SIMULATION tidak true (403)", func(t *testing.T) {
+		t.Setenv("ALLOW_SANDBOX_SIMULATION", "")
+		mockRepo := &repositories.MockOrderRepository{}
+		mockMidtrans := &mockMidtransService{configured: true, isProduction: false}
+		app := fiber.New()
+		payCtrl := controllers.NewPaymentController(mockRepo, mockMidtrans)
+		app.Post("/api/v1/orders/:orderCode/sandbox-simulate", payCtrl.SimulateSandboxPayment)
+
+		req := httptest.NewRequest("POST", "/api/v1/orders/SYM-SIM-01/sandbox-simulate", bytes.NewBufferString(`{"action":"settlement"}`))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := app.Test(req, -1)
+		if err != nil {
+			t.Fatalf("request gagal: %v", err)
+		}
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("ekspektasi 403, dapat %d", resp.StatusCode)
+		}
+	})
+
 	t.Run("Menolak simulasi pada mode produksi (403 Forbidden)", func(t *testing.T) {
 		mockRepo := &repositories.MockOrderRepository{}
 		mockMidtrans := &mockMidtransService{configured: true, isProduction: true}
@@ -436,6 +493,7 @@ func TestPaymentController_SimulateSandboxPayment(t *testing.T) {
 	})
 
 	t.Run("Simulasi settlement mengubah PENDING_PAYMENT menjadi ISSUED (200 OK)", func(t *testing.T) {
+		t.Setenv("ALLOW_SANDBOX_SIMULATION", "true")
 		mockRepo := &repositories.MockOrderRepository{
 			GetOrderByCodeFunc: func(ctx context.Context, code string) (*models.OrderRecord, error) {
 				return &models.OrderRecord{
@@ -479,6 +537,7 @@ func TestPaymentController_SimulateSandboxPayment(t *testing.T) {
 	})
 
 	t.Run("Simulasi expire memicu status EXPIRED (200 OK)", func(t *testing.T) {
+		t.Setenv("ALLOW_SANDBOX_SIMULATION", "true")
 		mockRepo := &repositories.MockOrderRepository{
 			GetOrderByCodeFunc: func(ctx context.Context, code string) (*models.OrderRecord, error) {
 				return &models.OrderRecord{
