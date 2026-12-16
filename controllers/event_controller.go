@@ -159,6 +159,15 @@ func normalizeEventSchedule(date, eventTime, openGate *string, rundown []models.
 // @Success 201 {object} models.APIResponse{data=models.EventItem} "Berhasil menambahkan konser baru"
 // @Failure 400 {object} models.APIResponse "Judul, Artis, Venue, Tanggal wajib diisi"
 // @Router /admin/events [post]
+const defaultEventCategoryBadgeColor = "bg-blue-900/80 text-blue-200 border-blue-500/40"
+
+func validateRequiredEventFields(title, artist, venue, date, timeStr string) string {
+	if strings.TrimSpace(title) == "" || strings.TrimSpace(artist) == "" || strings.TrimSpace(venue) == "" || strings.TrimSpace(date) == "" || strings.TrimSpace(timeStr) == "" {
+		return "Judul, Artist, Venue, Tanggal, dan Waktu wajib diisi"
+	}
+	return ""
+}
+
 func (c *EventController) CreateEvent(ctx *fiber.Ctx) error {
 	var createEventReq models.CreateEventRequest
 	if err := ctx.BodyParser(&createEventReq); err != nil {
@@ -169,11 +178,16 @@ func (c *EventController) CreateEvent(ctx *fiber.Ctx) error {
 		})
 	}
 
-	if createEventReq.Title == "" || createEventReq.Artist == "" || createEventReq.Venue == "" || createEventReq.Date == "" || createEventReq.Time == "" {
-		return ctx.Status(fiber.StatusBadRequest).JSON(models.APIResponse{
-			Success: false,
-			Message: "Judul, Artist, Venue, Tanggal, dan Waktu wajib diisi",
-		})
+	if errMsg := validateRequiredEventFields(createEventReq.Title, createEventReq.Artist, createEventReq.Venue, createEventReq.Date, createEventReq.Time); errMsg != "" {
+		return utils.ResponseBadRequest(ctx, errMsg)
+	}
+
+	for i := range createEventReq.Categories {
+		cat := &createEventReq.Categories[i]
+		cat.Name = strings.TrimSpace(cat.Name)
+		if cat.Name == "" || cat.Price <= 0 || cat.Quota <= 0 {
+			return utils.ResponseBadRequest(ctx, fmt.Sprintf("Kategori tiket baris %d wajib memiliki nama, harga > 0, dan kuota > 0", i+1))
+		}
 	}
 
 	if errMsg := normalizeEventSchedule(&createEventReq.Date, &createEventReq.Time, &createEventReq.OpenGate, createEventReq.Rundown, createEventReq.SalesEndAt); errMsg != "" {
@@ -184,7 +198,7 @@ func (c *EventController) CreateEvent(ctx *fiber.Ctx) error {
 		createEventReq.Category = "SIMFONI UTAMA"
 	}
 	if createEventReq.CategoryBadgeColor == "" {
-		createEventReq.CategoryBadgeColor = "bg-blue-900/80 text-blue-200 border-blue-500/40"
+		createEventReq.CategoryBadgeColor = defaultEventCategoryBadgeColor
 	}
 
 	createdEvent, err := c.repo.CreateEvent(ctx.Context(), &createEventReq)
@@ -227,8 +241,19 @@ func (c *EventController) UpdateEvent(ctx *fiber.Ctx) error {
 		})
 	}
 
+	if errMsg := validateRequiredEventFields(updateEventReq.Title, updateEventReq.Artist, updateEventReq.Venue, updateEventReq.Date, updateEventReq.Time); errMsg != "" {
+		return utils.ResponseBadRequest(ctx, errMsg)
+	}
+
 	if errMsg := normalizeEventSchedule(&updateEventReq.Date, &updateEventReq.Time, &updateEventReq.OpenGate, updateEventReq.Rundown, updateEventReq.SalesEndAt); errMsg != "" {
 		return utils.ResponseBadRequest(ctx, errMsg)
+	}
+
+	if strings.TrimSpace(updateEventReq.Category) == "" {
+		updateEventReq.Category = "SIMFONI UTAMA"
+	}
+	if strings.TrimSpace(updateEventReq.CategoryBadgeColor) == "" {
+		updateEventReq.CategoryBadgeColor = defaultEventCategoryBadgeColor
 	}
 
 	err := c.repo.UpdateEvent(ctx.Context(), eventID, &updateEventReq)
