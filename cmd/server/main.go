@@ -157,6 +157,7 @@ func setupRouterWithStaff(
 	api.Get("/events/:id/seats", eventCtrl.GetEventSeats)
 	api.Post("/orders", orderRateLimiter, orderCtrl.CreateOrder)
 	api.Post("/orders/:orderCode/sync-payment", lookupRateLimiter, paymentCtrl.SyncOrderPaymentStatus)
+	api.Post("/orders/:orderCode/sandbox-simulate", lookupRateLimiter, paymentCtrl.SimulateSandboxPayment)
 	api.Post("/payments/midtrans/notification", webhookRateLimiter, paymentCtrl.HandleMidtransNotification)
 	api.Get("/promos/active", lookupRateLimiter, promoCtrl.GetActivePromos)
 	api.Post("/promos/validate", lookupRateLimiter, promoCtrl.ValidatePromo)

@@ -2,6 +2,7 @@ package controllers
 
 import (
 	"errors"
+	"fmt"
 	"log"
 	"strings"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/Zyrexnn/SymphoniaTic-be/services"
 	"github.com/Zyrexnn/SymphoniaTic-be/utils"
 	"github.com/gofiber/fiber/v2"
+	"github.com/google/uuid"
 )
 
 type PaymentController struct {
@@ -158,4 +160,133 @@ func (c *PaymentController) SyncOrderPaymentStatus(ctx *fiber.Ctx) error {
 		Message: message,
 		Data:    *updatedOrder,
 	})
+}
+
+type sandboxSimulateRequest struct {
+	Action string `json:"action"`
+}
+
+// SimulateSandboxPayment godoc
+// @Summary Simulasi pelunasan atau kedaluwarsa pembayaran (Khusus Sandbox)
+// @Description Endpoint bantu pengujian lokal saat MIDTRANS_IS_PRODUCTION=false untuk menyimulasikan settlement, expire, atau cancel tanpa membuka simulator eksternal.
+// @Tags Public - Payments
+// @Accept json
+// @Produce json
+// @Param orderCode path string true "Order Code (misal: SYM-XXXXXX)"
+// @Success 200 {object} models.APIResponse{data=models.OrderRecord} "Simulasi pembayaran berhasil"
+// @Failure 400 {object} models.APIResponse "Status pesanan atau aksi tidak valid"
+// @Failure 403 {object} models.APIResponse "Dinonaktifkan pada mode produksi"
+// @Failure 404 {object} models.APIResponse "Pesanan tidak ditemukan"
+// @Router /orders/{orderCode}/sandbox-simulate [post]
+func (c *PaymentController) SimulateSandboxPayment(ctx *fiber.Ctx) error {
+	if c.midtransSvc == nil || !c.midtransSvc.IsConfigured() {
+		return ctx.Status(fiber.StatusServiceUnavailable).JSON(models.APIResponse{
+			Success: false,
+			Message: "Layanan pembayaran Midtrans belum dikonfigurasi pada server.",
+		})
+	}
+	if c.midtransSvc.IsProduction() {
+		return ctx.Status(fiber.StatusForbidden).JSON(models.APIResponse{
+			Success: false,
+			Message: "Simulasi pembayaran sandbox dinonaktifkan pada mode produksi.",
+		})
+	}
+
+	orderCode := strings.TrimSpace(ctx.Params("orderCode"))
+	if orderCode == "" {
+		return utils.ResponseBadRequest(ctx, "Kode pesanan wajib diisi")
+	}
+
+	var req sandboxSimulateRequest
+	_ = ctx.BodyParser(&req)
+	action := strings.ToLower(strings.TrimSpace(req.Action))
+	if action == "" {
+		action = "settlement"
+	}
+	if action != "settlement" && action != "expire" && action != "cancel" {
+		return utils.ResponseBadRequest(ctx, "Aksi simulasi tidak valid. Gunakan settlement, expire, atau cancel.")
+	}
+
+	orderRecord, err := c.repo.GetOrderByCode(ctx.Context(), orderCode)
+	if err != nil {
+		if errors.Is(err, repositories.ErrNotFound) {
+			return utils.ResponseNotFound(ctx, "Pesanan tidak ditemukan")
+		}
+		return utils.ResponseInternalError(ctx, "Gagal mengambil data pesanan", err)
+	}
+
+	if !strings.EqualFold(orderRecord.Status, "PENDING_PAYMENT") {
+		return utils.ResponseBadRequest(ctx, fmt.Sprintf("Simulasi hanya berlaku untuk pesanan PENDING_PAYMENT (status saat ini: %s).", orderRecord.Status))
+	}
+
+	notif := &services.MidtransNotification{
+		OrderID:           orderRecord.OrderCode,
+		StatusCode:        "200",
+		GrossAmount:       fmt.Sprintf("%.2f", orderRecord.TotalPrice),
+		TransactionID:     "sandbox-sim-" + uuid.NewString()[:8],
+		TransactionStatus: action,
+		FraudStatus:       "accept",
+		PaymentType:       sandboxPaymentTypeFromMethod(orderRecord.PaymentMethod),
+	}
+	if bank := sandboxBankFromMethod(orderRecord.PaymentMethod); bank != "" {
+		notif.VANumbers = []services.MidtransVANumber{{Bank: bank, VANumber: "88010" + orderRecord.OrderCode}}
+	}
+
+	updatedOrder, justIssued, err := c.repo.ProcessMidtransPaymentUpdate(ctx.Context(), notif)
+	if err != nil {
+		return utils.ResponseInternalError(ctx, "Gagal memproses simulasi pembayaran sandbox", err)
+	}
+
+	log.Printf("[MIDTRANS-SANDBOX-SIM] order=%s action=%s -> local_status=%s just_issued=%v",
+		orderRecord.OrderCode, action, updatedOrder.Status, justIssued)
+
+	if justIssued && updatedOrder != nil {
+		services.SendETicketEmail(*updatedOrder)
+	}
+
+	message := "Simulasi pembayaran berhasil."
+	switch action {
+	case "settlement":
+		message = "Simulasi Sandbox berhasil: Pembayaran terverifikasi dan E-Ticket resmi telah terbit."
+	case "expire":
+		message = "Simulasi Sandbox: Pembayaran kedaluwarsa. Kuota dan kursi telah dilepaskan."
+	case "cancel":
+		message = "Simulasi Sandbox: Pembayaran dibatalkan. Kuota dan kursi telah dilepaskan."
+	}
+
+	return ctx.Status(fiber.StatusOK).JSON(models.APIResponse{
+		Success: true,
+		Message: message,
+		Data:    *updatedOrder,
+	})
+}
+
+func sandboxPaymentTypeFromMethod(method string) string {
+	switch strings.ToUpper(strings.TrimSpace(method)) {
+	case "BCA_VA", "BNI_VA", "BRI_VA":
+		return "bank_transfer"
+	case "MANDIRI_VA":
+		return "echannel"
+	case "GOPAY":
+		return "gopay"
+	case "QRIS":
+		return "qris"
+	case "CREDIT_CARD":
+		return "credit_card"
+	default:
+		return ""
+	}
+}
+
+func sandboxBankFromMethod(method string) string {
+	switch strings.ToUpper(strings.TrimSpace(method)) {
+	case "BCA_VA":
+		return "bca"
+	case "BNI_VA":
+		return "bni"
+	case "BRI_VA":
+		return "bri"
+	default:
+		return ""
+	}
 }

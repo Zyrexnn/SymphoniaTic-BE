@@ -89,6 +89,7 @@ type MidtransService interface {
 	GetTransactionStatus(ctx context.Context, orderCode string) (*MidtransNotification, error)
 	VerifyNotificationSignature(notif *MidtransNotification) bool
 	IsConfigured() bool
+	IsProduction() bool
 }
 
 type midtransClient struct {
@@ -158,6 +159,10 @@ func NewMidtransService(cfg MidtransConfig, httpClient *http.Client) MidtransSer
 
 func (c *midtransClient) IsConfigured() bool {
 	return strings.TrimSpace(c.cfg.ServerKey) != ""
+}
+
+func (c *midtransClient) IsProduction() bool {
+	return c.cfg.IsProduction
 }
 
 func (c *midtransClient) authHeader() string {
