@@ -1435,6 +1435,68 @@ const docTemplate = `{
                 }
             }
         },
+        "/orders/{orderCode}/sandbox-simulate": {
+            "post": {
+                "description": "Endpoint bantu pengujian lokal saat MIDTRANS_IS_PRODUCTION=false untuk menyimulasikan settlement, expire, atau cancel tanpa membuka simulator eksternal.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Public - Payments"
+                ],
+                "summary": "Simulasi pelunasan atau kedaluwarsa pembayaran (Khusus Sandbox)",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Order Code (misal: SYM-XXXXXX)",
+                        "name": "orderCode",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Simulasi pembayaran berhasil",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/models.APIResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/models.OrderRecord"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Status pesanan atau aksi tidak valid",
+                        "schema": {
+                            "$ref": "#/definitions/models.APIResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Dinonaktifkan pada mode produksi",
+                        "schema": {
+                            "$ref": "#/definitions/models.APIResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Pesanan tidak ditemukan",
+                        "schema": {
+                            "$ref": "#/definitions/models.APIResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/orders/{orderCode}/sync-payment": {
             "post": {
                 "description": "Memeriksa status pembayaran terbaru langsung ke server Midtrans agar transaksi tetap terverifikasi di lingkungan lokal maupun saat webhook tertunda.",

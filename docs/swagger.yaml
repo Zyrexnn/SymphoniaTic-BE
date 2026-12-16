@@ -1612,6 +1612,46 @@ paths:
       summary: Membeli tiket / Membuat pesanan
       tags:
       - Public - Orders
+  /orders/{orderCode}/sandbox-simulate:
+    post:
+      consumes:
+      - application/json
+      description: Endpoint bantu pengujian lokal saat MIDTRANS_IS_PRODUCTION=false
+        untuk menyimulasikan settlement, expire, atau cancel tanpa membuka simulator
+        eksternal.
+      parameters:
+      - description: 'Order Code (misal: SYM-XXXXXX)'
+        in: path
+        name: orderCode
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Simulasi pembayaran berhasil
+          schema:
+            allOf:
+            - $ref: '#/definitions/models.APIResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/models.OrderRecord'
+              type: object
+        "400":
+          description: Status pesanan atau aksi tidak valid
+          schema:
+            $ref: '#/definitions/models.APIResponse'
+        "403":
+          description: Dinonaktifkan pada mode produksi
+          schema:
+            $ref: '#/definitions/models.APIResponse'
+        "404":
+          description: Pesanan tidak ditemukan
+          schema:
+            $ref: '#/definitions/models.APIResponse'
+      summary: Simulasi pelunasan atau kedaluwarsa pembayaran (Khusus Sandbox)
+      tags:
+      - Public - Payments
   /orders/{orderCode}/sync-payment:
     post:
       consumes:

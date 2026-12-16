@@ -19,6 +19,7 @@ import (
 
 type mockMidtransService struct {
 	configured     bool
+	isProduction   bool
 	createSnapFunc func(ctx context.Context, order *models.OrderRecord) (*services.SnapTransactionResult, error)
 	getStatusFunc  func(ctx context.Context, orderCode string) (*services.MidtransNotification, error)
 	verifySigFunc  func(notif *services.MidtransNotification) bool
@@ -26,6 +27,10 @@ type mockMidtransService struct {
 
 func (m *mockMidtransService) IsConfigured() bool {
 	return m.configured
+}
+
+func (m *mockMidtransService) IsProduction() bool {
+	return m.isProduction
 }
 
 func (m *mockMidtransService) CreateSnapTransaction(ctx context.Context, order *models.OrderRecord) (*services.SnapTransactionResult, error) {
@@ -390,6 +395,108 @@ func TestOrderController_CreateOrder_WithMidtrans(t *testing.T) {
 		}
 		if snapCalled {
 			t.Fatal("CreateSnapTransaction tidak boleh dipanggil saat totalPrice == 0")
+		}
+	})
+}
+
+func TestPaymentController_SimulateSandboxPayment(t *testing.T) {
+	t.Run("Menolak simulasi pada mode produksi (403 Forbidden)", func(t *testing.T) {
+		mockRepo := &repositories.MockOrderRepository{}
+		mockMidtrans := &mockMidtransService{configured: true, isProduction: true}
+
+		app := fiber.New()
+		payCtrl := controllers.NewPaymentController(mockRepo, mockMidtrans)
+		app.Post("/api/v1/orders/:orderCode/sandbox-simulate", payCtrl.SimulateSandboxPayment)
+
+		req := httptest.NewRequest("POST", "/api/v1/orders/SYM-PROD-1/sandbox-simulate", bytes.NewBufferString(`{"action":"settlement"}`))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := app.Test(req, -1)
+		if err != nil {
+			t.Fatalf("Gagal mengirim request: %v", err)
+		}
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("Ekspektasi 403 Forbidden di mode produksi, dapat %d", resp.StatusCode)
+		}
+	})
+
+	t.Run("Simulasi settlement mengubah PENDING_PAYMENT menjadi ISSUED (200 OK)", func(t *testing.T) {
+		mockRepo := &repositories.MockOrderRepository{
+			GetOrderByCodeFunc: func(ctx context.Context, code string) (*models.OrderRecord, error) {
+				return &models.OrderRecord{
+					ID:            "ord-sim-1",
+					OrderCode:     code,
+					Status:        "PENDING_PAYMENT",
+					PaymentMethod: "BCA_VA",
+					TotalPrice:    500000,
+					UserEmail:     "buyer@example.com",
+				}, nil
+			},
+			ProcessMidtransPaymentUpdateFunc: func(ctx context.Context, notif *services.MidtransNotification) (*models.OrderRecord, bool, error) {
+				if notif.TransactionStatus != "settlement" {
+					t.Errorf("Ekspektasi TransactionStatus=settlement, dapat %s", notif.TransactionStatus)
+				}
+				return &models.OrderRecord{
+					ID:            "ord-sim-1",
+					OrderCode:     notif.OrderID,
+					Status:        "ISSUED",
+					PaymentMethod: "BCA_VA",
+					PaymentStatus: "settlement",
+					UserEmail:     "buyer@example.com",
+				}, true, nil
+			},
+		}
+		mockMidtrans := &mockMidtransService{configured: true, isProduction: false}
+
+		app := fiber.New()
+		payCtrl := controllers.NewPaymentController(mockRepo, mockMidtrans)
+		app.Post("/api/v1/orders/:orderCode/sandbox-simulate", payCtrl.SimulateSandboxPayment)
+
+		req := httptest.NewRequest("POST", "/api/v1/orders/SYM-SIM-01/sandbox-simulate", bytes.NewBufferString(`{"action":"settlement"}`))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := app.Test(req, -1)
+		if err != nil {
+			t.Fatalf("Gagal mengirim request: %v", err)
+		}
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("Ekspektasi 200 OK, dapat %d", resp.StatusCode)
+		}
+	})
+
+	t.Run("Simulasi expire memicu status EXPIRED (200 OK)", func(t *testing.T) {
+		mockRepo := &repositories.MockOrderRepository{
+			GetOrderByCodeFunc: func(ctx context.Context, code string) (*models.OrderRecord, error) {
+				return &models.OrderRecord{
+					ID:        "ord-sim-2",
+					OrderCode: code,
+					Status:    "PENDING_PAYMENT",
+				}, nil
+			},
+			ProcessMidtransPaymentUpdateFunc: func(ctx context.Context, notif *services.MidtransNotification) (*models.OrderRecord, bool, error) {
+				if notif.TransactionStatus != "expire" {
+					t.Errorf("Ekspektasi TransactionStatus=expire, dapat %s", notif.TransactionStatus)
+				}
+				return &models.OrderRecord{
+					ID:            "ord-sim-2",
+					OrderCode:     notif.OrderID,
+					Status:        "EXPIRED",
+					PaymentStatus: "expire",
+				}, false, nil
+			},
+		}
+		mockMidtrans := &mockMidtransService{configured: true, isProduction: false}
+
+		app := fiber.New()
+		payCtrl := controllers.NewPaymentController(mockRepo, mockMidtrans)
+		app.Post("/api/v1/orders/:orderCode/sandbox-simulate", payCtrl.SimulateSandboxPayment)
+
+		req := httptest.NewRequest("POST", "/api/v1/orders/SYM-SIM-02/sandbox-simulate", bytes.NewBufferString(`{"action":"expire"}`))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := app.Test(req, -1)
+		if err != nil {
+			t.Fatalf("Gagal mengirim request: %v", err)
+		}
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("Ekspektasi 200 OK, dapat %d", resp.StatusCode)
 		}
 	})
 }
