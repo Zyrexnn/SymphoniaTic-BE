@@ -87,6 +87,8 @@ func (n *MidtransNotification) PrimaryBank() string {
 type MidtransService interface {
 	CreateSnapTransaction(ctx context.Context, order *models.OrderRecord) (*SnapTransactionResult, error)
 	GetTransactionStatus(ctx context.Context, orderCode string) (*MidtransNotification, error)
+	CancelTransaction(ctx context.Context, orderCode string) error
+	ExpireTransaction(ctx context.Context, orderCode string) error
 	VerifyNotificationSignature(notif *MidtransNotification) bool
 	IsConfigured() bool
 	IsProduction() bool
@@ -386,6 +388,62 @@ func (c *midtransClient) GetTransactionStatus(ctx context.Context, orderCode str
 	}
 
 	return &statusResp, nil
+}
+
+func (c *midtransClient) postOrderAction(ctx context.Context, orderCode, action string) error {
+	if !c.IsConfigured() {
+		return ErrMidtransNotConfigured
+	}
+	cleanCode := strings.TrimSpace(orderCode)
+	if cleanCode == "" {
+		return errors.New("kode pesanan wajib diisi")
+	}
+
+	endpoint := fmt.Sprintf("%s/v2/%s/%s", c.cfg.CoreBaseURL, url.PathEscape(cleanCode), action)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, nil)
+	if err != nil {
+		return fmt.Errorf("gagal membuat request Midtrans %s: %w", action, err)
+	}
+	req.Header.Set("Authorization", c.authHeader())
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("gagal menghubungi Midtrans %s API: %w", action, err)
+	}
+	defer resp.Body.Close()
+
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return fmt.Errorf("gagal membaca respons Midtrans %s: %w", action, err)
+	}
+
+	if resp.StatusCode == http.StatusNotFound {
+		return ErrMidtransTransactionNotFound
+	}
+
+	var actionResp MidtransNotification
+	_ = json.Unmarshal(respBody, &actionResp)
+	if actionResp.StatusCode == "404" {
+		return ErrMidtransTransactionNotFound
+	}
+	// HTTP 412 menandakan transaksi di Midtrans sudah berada pada status terminal (misal sudah cancel/expire)
+	if resp.StatusCode == http.StatusPreconditionFailed || actionResp.StatusCode == "412" {
+		return nil
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("Midtrans %s API mengembalikan HTTP %d (%s)", action, resp.StatusCode, actionResp.StatusMessage)
+	}
+
+	return nil
+}
+
+func (c *midtransClient) CancelTransaction(ctx context.Context, orderCode string) error {
+	return c.postOrderAction(ctx, orderCode, "cancel")
+}
+
+func (c *midtransClient) ExpireTransaction(ctx context.Context, orderCode string) error {
+	return c.postOrderAction(ctx, orderCode, "expire")
 }
 
 func (c *midtransClient) VerifyNotificationSignature(notif *MidtransNotification) bool {

@@ -22,6 +22,8 @@ type mockMidtransService struct {
 	isProduction   bool
 	createSnapFunc func(ctx context.Context, order *models.OrderRecord) (*services.SnapTransactionResult, error)
 	getStatusFunc  func(ctx context.Context, orderCode string) (*services.MidtransNotification, error)
+	cancelTxFunc   func(ctx context.Context, orderCode string) error
+	expireTxFunc   func(ctx context.Context, orderCode string) error
 	verifySigFunc  func(notif *services.MidtransNotification) bool
 }
 
@@ -49,6 +51,20 @@ func (m *mockMidtransService) GetTransactionStatus(ctx context.Context, orderCod
 		return m.getStatusFunc(ctx, orderCode)
 	}
 	return nil, services.ErrMidtransTransactionNotFound
+}
+
+func (m *mockMidtransService) CancelTransaction(ctx context.Context, orderCode string) error {
+	if m.cancelTxFunc != nil {
+		return m.cancelTxFunc(ctx, orderCode)
+	}
+	return nil
+}
+
+func (m *mockMidtransService) ExpireTransaction(ctx context.Context, orderCode string) error {
+	if m.expireTxFunc != nil {
+		return m.expireTxFunc(ctx, orderCode)
+	}
+	return nil
 }
 
 func (m *mockMidtransService) VerifyNotificationSignature(notif *services.MidtransNotification) bool {

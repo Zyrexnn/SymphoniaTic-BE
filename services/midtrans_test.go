@@ -213,3 +213,52 @@ func TestMidtransService_GetTransactionStatus(t *testing.T) {
 		t.Errorf("Status 404 harus mengembalikan ErrMidtransTransactionNotFound, dapat %v", err)
 	}
 }
+
+func TestMidtransService_CancelAndExpireTransaction(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method != http.MethodPost {
+			t.Fatalf("Ekspektasi POST, dapat %s", r.Method)
+		}
+		switch r.URL.Path {
+		case "/v2/SYM-CANCEL-OK/cancel", "/v2/SYM-EXPIRE-OK/expire":
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"status_code":        "200",
+				"transaction_status": "cancel",
+			})
+		case "/v2/SYM-ALREADY-TERM/cancel":
+			w.WriteHeader(http.StatusPreconditionFailed)
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"status_code":    "412",
+				"status_message": "Merchant cannot modify the status of the transaction",
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"status_code":    "404",
+				"status_message": "Transaction doesn't exist.",
+			})
+		}
+	}))
+	defer server.Close()
+
+	svc := NewMidtransService(MidtransConfig{
+		ServerKey:   "SB-Mid-server-test-key",
+		SnapBaseURL: server.URL,
+		CoreBaseURL: server.URL,
+	}, server.Client())
+
+	if err := svc.CancelTransaction(context.Background(), "SYM-CANCEL-OK"); err != nil {
+		t.Fatalf("CancelTransaction gagal: %v", err)
+	}
+	if err := svc.ExpireTransaction(context.Background(), "SYM-EXPIRE-OK"); err != nil {
+		t.Fatalf("ExpireTransaction gagal: %v", err)
+	}
+	if err := svc.CancelTransaction(context.Background(), "SYM-ALREADY-TERM"); err != nil {
+		t.Fatalf("HTTP 412 harus diabaikan dengan aman saat transaksi sudah terminal, dapat: %v", err)
+	}
+	if err := svc.CancelTransaction(context.Background(), "SYM-MISSING"); !errors.Is(err, ErrMidtransTransactionNotFound) {
+		t.Fatalf("Ekspektasi ErrMidtransTransactionNotFound untuk 404, dapat: %v", err)
+	}
+}
