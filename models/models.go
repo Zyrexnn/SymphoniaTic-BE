@@ -103,7 +103,7 @@ type CreateOrderRequest struct {
 
 func IsValidPaymentMethod(method string) bool {
 	switch strings.ToUpper(strings.TrimSpace(method)) {
-	case "BCA_VA", "MANDIRI_VA", "BNI_VA", "BRI_VA", "GOPAY", "OVO", "DANA", "QRIS":
+	case "BCA_VA", "MANDIRI_VA", "BNI_VA", "BRI_VA", "GOPAY", "OVO", "DANA", "QRIS", "CREDIT_CARD", "MIDTRANS_SNAP":
 		return true
 	default:
 		return false
@@ -137,10 +137,71 @@ func FormatPaymentMethodLabel(method string) string {
 		return "DANA"
 	case "QRIS":
 		return "QRIS"
+	case "CREDIT_CARD":
+		return "Kartu Kredit / Debit"
+	case "MIDTRANS_SNAP":
+		return "Midtrans Snap"
 	case "SANDBOX_PAYMENT", "":
 		return "Simulasi Pembayaran"
 	default:
 		return strings.TrimSpace(method)
+	}
+}
+
+func MapMidtransPaymentMethod(paymentType string, bank string, fallbackMethod string) string {
+	normalizedType := strings.ToLower(strings.TrimSpace(paymentType))
+	normalizedBank := strings.ToLower(strings.TrimSpace(bank))
+
+	switch normalizedType {
+	case "bank_transfer":
+		switch normalizedBank {
+		case "bca":
+			return "BCA_VA"
+		case "bni":
+			return "BNI_VA"
+		case "bri":
+			return "BRI_VA"
+		case "mandiri":
+			return "MANDIRI_VA"
+		}
+	case "echannel":
+		return "MANDIRI_VA"
+	case "gopay":
+		return "GOPAY"
+	case "qris":
+		return "QRIS"
+	case "dana":
+		return "DANA"
+	case "ovo":
+		return "OVO"
+	case "credit_card":
+		return "CREDIT_CARD"
+	}
+
+	if fallback := strings.ToUpper(strings.TrimSpace(fallbackMethod)); fallback != "" {
+		return fallback
+	}
+	return "MIDTRANS_SNAP"
+}
+
+func MidtransEnabledPayments(method string) []string {
+	switch strings.ToUpper(strings.TrimSpace(method)) {
+	case "BCA_VA":
+		return []string{"bca_va"}
+	case "MANDIRI_VA":
+		return []string{"echannel"}
+	case "BNI_VA":
+		return []string{"bni_va"}
+	case "BRI_VA":
+		return []string{"bri_va"}
+	case "GOPAY":
+		return []string{"gopay"}
+	case "QRIS":
+		return []string{"other_qris", "gopay"}
+	case "CREDIT_CARD":
+		return []string{"credit_card"}
+	default:
+		return nil
 	}
 }
 
@@ -194,10 +255,17 @@ type OrderRecord struct {
 	CheckedInAttendee string       `json:"checkedInAttendee,omitempty"`
 	Tickets           []TicketItem `json:"tickets,omitempty"`
 	Status               string       `json:"status"`
-	PaymentMethod        string       `json:"paymentMethod"`
-	PaymentAccount       string       `json:"paymentAccount,omitempty"`
-	PaymentAccountHolder string       `json:"paymentAccountHolder,omitempty"`
-	CreatedAt            time.Time    `json:"createdAt"`
+	PaymentMethod         string       `json:"paymentMethod"`
+	PaymentAccount        string       `json:"paymentAccount,omitempty"`
+	PaymentAccountHolder  string       `json:"paymentAccountHolder,omitempty"`
+	SnapToken             string       `json:"snapToken,omitempty"`
+	SnapRedirectURL       string       `json:"snapRedirectUrl,omitempty"`
+	MidtransTransactionID string       `json:"midtransTransactionId,omitempty"`
+	MidtransPaymentType   string       `json:"midtransPaymentType,omitempty"`
+	PaymentStatus         string       `json:"paymentStatus,omitempty"`
+	PaidAt                *time.Time   `json:"paidAt,omitempty"`
+	PaymentExpiredAt      *time.Time   `json:"paymentExpiredAt,omitempty"`
+	CreatedAt             time.Time    `json:"createdAt"`
 }
 
 type APIResponse struct {

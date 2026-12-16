@@ -71,6 +71,13 @@ CREATE TABLE IF NOT EXISTS orders (
     payment_method VARCHAR(50) DEFAULT 'SANDBOX_PAYMENT',
     payment_account VARCHAR(100) DEFAULT '',
     payment_account_holder VARCHAR(255) DEFAULT '',
+    snap_token VARCHAR(255) DEFAULT '',
+    snap_redirect_url TEXT DEFAULT '',
+    midtrans_transaction_id VARCHAR(100) DEFAULT '',
+    midtrans_payment_type VARCHAR(50) DEFAULT '',
+    payment_status VARCHAR(50) DEFAULT '',
+    paid_at TIMESTAMP WITH TIME ZONE DEFAULT NULL,
+    payment_expired_at TIMESTAMP WITH TIME ZONE DEFAULT NULL,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
