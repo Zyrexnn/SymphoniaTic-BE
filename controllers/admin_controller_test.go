@@ -15,6 +15,7 @@ import (
 
 	"github.com/Zyrexnn/SymphoniaTic-be/config"
 	"github.com/Zyrexnn/SymphoniaTic-be/controllers"
+	"github.com/Zyrexnn/SymphoniaTic-be/middleware"
 	"github.com/Zyrexnn/SymphoniaTic-be/models"
 	"github.com/Zyrexnn/SymphoniaTic-be/repositories"
 	"github.com/Zyrexnn/SymphoniaTic-be/utils"
@@ -436,4 +437,31 @@ func TestAdminController_UploadImage(t *testing.T) {
 			t.Fatalf("Status tidak sesuai: ekspektasi 400 Bad Request untuk file HTML, dapat %d", resp.StatusCode)
 		}
 	})
+}
+
+func TestAdminController_GetAdminMe(t *testing.T) {
+	t.Setenv("JWT_SECRET", "symphoniatic-jwt-secret-for-unit-tests-only-min-32-chars")
+	app := fiber.New()
+	adminCtrl := controllers.NewAdminController(&repositories.MockOrderRepository{}, nil)
+	app.Get("/api/v1/admin/me", middleware.RequireAdminAuth("ADMIN", "PETUGAS"), adminCtrl.GetAdminMe)
+
+	token, err := utils.GenerateUserToken("staff-1", "staff@symphoniatic.id", "PETUGAS")
+	if err != nil {
+		t.Fatalf("gagal generate token: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/me", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := app.Test(req, -1)
+	if err != nil {
+		t.Fatalf("request gagal: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("ekspektasi 200, dapat %d", resp.StatusCode)
+	}
+	var apiResp models.APIResponse
+	_ = json.NewDecoder(resp.Body).Decode(&apiResp)
+	dataMap, _ := apiResp.Data.(map[string]interface{})
+	if dataMap["id"] != "staff-1" || dataMap["email"] != "staff@symphoniatic.id" || dataMap["role"] != "PETUGAS" {
+		t.Fatalf("payload /admin/me tidak sesuai: %+v", dataMap)
+	}
 }
