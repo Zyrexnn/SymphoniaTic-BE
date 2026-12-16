@@ -508,6 +508,31 @@ func TestOrderController_UpdateOrderStatus(t *testing.T) {
 			t.Fatalf("Status tidak sesuai: ekspektasi 400 Bad Request, dapat %d", resp.StatusCode)
 		}
 	})
+
+	t.Run("Gagal (400 Bad Request) saat transisi status tidak diizinkan", func(t *testing.T) {
+		mockRepo := &repositories.MockOrderRepository{
+			UpdateOrderStatusFunc: func(ctx context.Context, id, status string) error {
+				return repositories.ErrInvalidOrderStatusTransition
+			},
+		}
+		app := setupOrderControllerTest(mockRepo)
+
+		payload := models.UpdateOrderStatusRequest{
+			Status: "ISSUED",
+		}
+		bodyBytes, _ := json.Marshal(payload)
+
+		req := httptest.NewRequest("PATCH", "/api/v1/admin/orders/ord-expired/status", bytes.NewBuffer(bodyBytes))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := app.Test(req, -1)
+		if err != nil {
+			t.Fatalf("Gagal mengirim HTTP request: %v", err)
+		}
+
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("Status tidak sesuai: ekspektasi 400 Bad Request, dapat %d", resp.StatusCode)
+		}
+	})
 }
 
 func TestOrderController_LookupTicketByCode(t *testing.T) {

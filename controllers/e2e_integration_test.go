@@ -2,6 +2,8 @@ package controllers_test
 
 import (
 	"bytes"
+	"crypto/sha512"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -17,9 +19,12 @@ import (
 	"github.com/Zyrexnn/SymphoniaTic-be/middleware"
 	"github.com/Zyrexnn/SymphoniaTic-be/models"
 	"github.com/Zyrexnn/SymphoniaTic-be/repositories"
+	"github.com/Zyrexnn/SymphoniaTic-be/services"
 	"github.com/gofiber/fiber/v2"
 	"github.com/joho/godotenv"
 )
+
+const e2eMidtransSigSecret = "e2e-midtrans-sig-secret"
 
 func setupTestApp(t *testing.T) *fiber.App {
 	_ = godotenv.Load("../.env")
@@ -34,9 +39,17 @@ func setupTestApp(t *testing.T) *fiber.App {
 	api := app.Group("/api/v1")
 
 	// Public Endpoints
+	orderRepo := repositories.NewOrderRepository(database.DB)
+	e2eMidtransSvc := services.NewMidtransService(services.MidtransConfig{
+		ServerKey:          "SB-Mid-server-e2e-test",
+		SignatureSecretKey: e2eMidtransSigSecret,
+	}, nil)
+	paymentCtrl := controllers.NewPaymentController(orderRepo, e2eMidtransSvc)
+
 	api.Get("/events", controllers.GetEvents)
 	api.Get("/events/:id", controllers.GetEventByID)
 	api.Post("/orders", controllers.CreateOrder)
+	api.Post("/payments/midtrans/notification", paymentCtrl.HandleMidtransNotification)
 	api.Get("/tickets/lookup", controllers.LookupTicketByCode)
 
 	// Auth Endpoints
@@ -179,8 +192,32 @@ func TestE2ECompleteUserFlow(t *testing.T) {
 	if orderDataMap["paymentMethod"] != "GOPAY" || orderDataMap["paymentAccount"] != "081234567890" {
 		t.Fatalf("Payment details not persisted on order: %+v", orderDataMap)
 	}
+	if orderDataMap["status"] != "PENDING_PAYMENT" {
+		t.Fatalf("Expected initial order status PENDING_PAYMENT before Midtrans settlement, got: %v", orderDataMap["status"])
+	}
 
-	// Verify /auth/me reflects saved default refund account from GOPAY checkout
+	// Simulate Midtrans settlement webhook with valid SHA-512 signature
+	grossStr := fmt.Sprintf("%.2f", orderDataMap["totalPrice"].(float64))
+	sigSum := sha512.Sum512([]byte(orderCode + "200" + grossStr + e2eMidtransSigSecret))
+	webhookBody, _ := json.Marshal(services.MidtransNotification{
+		OrderID:           orderCode,
+		StatusCode:        "200",
+		GrossAmount:       grossStr,
+		TransactionID:     "tx-e2e-gopay-001",
+		TransactionStatus: "settlement",
+		FraudStatus:       "accept",
+		PaymentType:       "gopay",
+		SignatureKey:      hex.EncodeToString(sigSum[:]),
+	})
+	reqWebhook := httptest.NewRequest("POST", "/api/v1/payments/midtrans/notification", bytes.NewReader(webhookBody))
+	reqWebhook.Header.Set("Content-Type", "application/json")
+	respWebhook, _ := app.Test(reqWebhook, -1)
+	if respWebhook.StatusCode != http.StatusOK {
+		wbBytes, _ := io.ReadAll(respWebhook.Body)
+		t.Fatalf("Midtrans settlement webhook failed with status %d: %s", respWebhook.StatusCode, string(wbBytes))
+	}
+
+	// Verify /auth/me reflects saved default refund account from GOPAY checkout after settlement
 	reqMeAfterOrder := httptest.NewRequest("GET", "/api/v1/auth/me", nil)
 	reqMeAfterOrder.Header.Set("Authorization", "Bearer "+token)
 	respMeAfterOrder, _ := app.Test(reqMeAfterOrder, -1)
