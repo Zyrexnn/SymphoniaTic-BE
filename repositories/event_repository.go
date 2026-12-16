@@ -480,6 +480,44 @@ func (r *eventRepository) CancelEvent(ctx context.Context, id string, reason str
 		return nil, fmt.Errorf("gagal memperbarui status pembatalan konser: %w", err)
 	}
 
+	// Batalkan seluruh pesanan PENDING_PAYMENT milik konser ini agar token Snap lama tidak dapat dilunasi setelah pembatalan
+	pendingRows, err := tx.QueryContext(ctx, `
+		SELECT id, category_name, quantity, COALESCE(promo_code, '')
+		FROM orders
+		WHERE event_id = $1 AND status = 'PENDING_PAYMENT'
+		FOR UPDATE
+	`, id)
+	if err != nil {
+		return nil, fmt.Errorf("gagal memeriksa pesanan tertunda pada konser yang dibatalkan: %w", err)
+	}
+	type pendingItem struct {
+		id, categoryName, promoCode string
+		quantity                    int
+	}
+	var pendingOrders []pendingItem
+	for pendingRows.Next() {
+		var p pendingItem
+		if err := pendingRows.Scan(&p.id, &p.categoryName, &p.quantity, &p.promoCode); err != nil {
+			pendingRows.Close()
+			return nil, fmt.Errorf("gagal membaca pesanan tertunda konser: %w", err)
+		}
+		pendingOrders = append(pendingOrders, p)
+	}
+	pendingRows.Close()
+
+	for _, p := range pendingOrders {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE orders
+			SET status = 'CANCELLED', payment_status = 'cancel'
+			WHERE id = $1
+		`, p.id); err != nil {
+			return nil, fmt.Errorf("gagal membatalkan pesanan tertunda %s: %w", p.id, err)
+		}
+		if err := releaseOrderInventoryTx(ctx, tx, p.id, id, p.categoryName, p.quantity, p.promoCode); err != nil {
+			return nil, err
+		}
+	}
+
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("gagal menyimpan pembatalan konser: %w", err)
 	}

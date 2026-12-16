@@ -429,7 +429,9 @@ func orderStubColumns() []string {
 		"open_gate", "event_time", "venue_address", "category_name", "quantity", "total_price",
 		"promo_code", "discount_amount",
 		"user_name", "user_email", "qr_code", "seat_numbers", "attendee_names", "checked_in_seats",
-		"status", "payment_method", "payment_account", "payment_account_holder", "created_at",
+		"status", "payment_method", "payment_account", "payment_account_holder",
+		"snap_token", "snap_redirect_url", "midtrans_transaction_id", "midtrans_payment_type", "payment_status", "paid_at", "payment_expired_at",
+		"created_at",
 	}
 }
 
@@ -438,7 +440,9 @@ func sampleOrderRow(status string) []driver.Value {
 		"ord-1", "SYM-100001", "usr-1", "evt-1", "SCHEDULED", "Simfoni Siang", "Jakarta Orchestra", "Aula Simfonia",
 		"22 November 2026 @ 14:21 WIB", "13:21 WIB", "14:21 WIB", "Jl. Industri No. 1",
 		"VIP Pit", int64(2), float64(1500000), "", float64(0), "Budi", "budi@example.com", "QR-SYM-100001",
-		"A-1, A-2", "", "", status, "SANDBOX_PAYMENT", "", "", time.Now(),
+		"A-1, A-2", "", "", status, "SANDBOX_PAYMENT", "", "",
+		"", "", "", "", "", nil, nil,
+		time.Now(),
 	}
 }
 
@@ -626,8 +630,8 @@ func TestOrderRepository_UpdateOrderStatusQuotaRestoration(t *testing.T) {
 		state := &stubDBState{
 			queryRouter: func(query string, args []driver.Value) stubQueryResult {
 				return stubQueryResult{
-					columns: []string{"status", "event_id", "category_name", "quantity"},
-					rows:    [][]driver.Value{{"REMINDED", "evt-1", "VIP Pit", int64(3)}},
+					columns: []string{"status", "event_id", "category_name", "quantity", "promo_code"},
+					rows:    [][]driver.Value{{"REMINDED", "evt-1", "VIP Pit", int64(3), ""}},
 				}
 			},
 		}
@@ -660,8 +664,8 @@ func TestOrderRepository_UpdateOrderStatusQuotaRestoration(t *testing.T) {
 		state := &stubDBState{
 			queryRouter: func(query string, args []driver.Value) stubQueryResult {
 				return stubQueryResult{
-					columns: []string{"status", "event_id", "category_name", "quantity"},
-					rows:    [][]driver.Value{{"CANCELLED", "evt-1", "VIP Pit", int64(3)}},
+					columns: []string{"status", "event_id", "category_name", "quantity", "promo_code"},
+					rows:    [][]driver.Value{{"CANCELLED", "evt-1", "VIP Pit", int64(3), ""}},
 				}
 			},
 		}
@@ -1086,7 +1090,8 @@ func TestOrderRepository_SubQRLookupAndPartialCheckIn(t *testing.T) {
 						"ord-1", "SYM-100001", "usr-1", "evt-1", "SCHEDULED", "Simfoni Siang", "Jakarta Orchestra", "Aula Simfonia",
 						"22 November 2026 @ 14:21 WIB", "13:21 WIB", "14:21 WIB", "Jl. Industri No. 1",
 						"VIP Pit", int64(2), float64(1500000), "", float64(0), "Budi", "budi@example.com", "QR-SYM-100001",
-						"A-1, A-2", `["Budi","Siti"]`, "A-1", "ISSUED", "SANDBOX_PAYMENT", "", "", time.Now(),
+						"A-1, A-2", `["Budi","Siti"]`, "A-1", "ISSUED", "SANDBOX_PAYMENT", "", "",
+						"", "", "", "", "", nil, nil, time.Now(),
 					}},
 				}
 			},
@@ -1346,8 +1351,8 @@ func TestOrderRepository_CreateOrderUserCumulativeLimit(t *testing.T) {
 		if !errors.Is(err, ErrUserTicketLimitExceeded) {
 			t.Fatalf("Ekspektasi ErrUserTicketLimitExceeded untuk total 3+2 > 4, dapat: %v", err)
 		}
-		if !strings.Contains(seenOrdersSumQuery, "UPPER(status) NOT IN ('REFUNDED', 'CANCELLED')") {
-			t.Fatalf("Query akumulasi harus mengecualikan status REFUNDED/CANCELLED, dapat: %s", seenOrdersSumQuery)
+		if !strings.Contains(seenOrdersSumQuery, "UPPER(status) NOT IN ('REFUNDED', 'CANCELLED', 'EXPIRED', 'FAILED')") {
+			t.Fatalf("Query akumulasi harus mengecualikan status REFUNDED/CANCELLED/EXPIRED/FAILED, dapat: %s", seenOrdersSumQuery)
 		}
 		if !strings.Contains(seenOrdersSumQuery, "event_id") {
 			t.Fatalf("Query akumulasi harus dibatasi per event_id, dapat: %s", seenOrdersSumQuery)
@@ -1489,8 +1494,8 @@ func TestOrderRepository_GuestPromoAlreadyUsed(t *testing.T) {
 		if !errors.Is(err, ErrPromoAlreadyUsed) {
 			t.Fatalf("Ekspektasi ErrPromoAlreadyUsed untuk pemakaian ulang promo tamu, dapat: %v", err)
 		}
-		if !strings.Contains(seenGuestPromoQuery, "UPPER(status) NOT IN ('REFUNDED', 'CANCELLED')") {
-			t.Fatalf("Query riwayat promo tamu harus mengecualikan status REFUNDED/CANCELLED, dapat: %s", seenGuestPromoQuery)
+		if !strings.Contains(seenGuestPromoQuery, "UPPER(status) NOT IN ('REFUNDED', 'CANCELLED', 'EXPIRED', 'FAILED')") {
+			t.Fatalf("Query riwayat promo tamu harus mengecualikan status REFUNDED/CANCELLED/EXPIRED/FAILED, dapat: %s", seenGuestPromoQuery)
 		}
 	})
 }

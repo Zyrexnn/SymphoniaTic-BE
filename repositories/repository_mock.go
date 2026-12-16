@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/Zyrexnn/SymphoniaTic-be/models"
+	"github.com/Zyrexnn/SymphoniaTic-be/services"
 )
 
 var (
@@ -141,8 +142,12 @@ type MockOrderRepository struct {
 	GetUserOrdersFunc            func(ctx context.Context, userID, userEmail, statusFilter string) ([]models.OrderRecord, error)
 	GetUserOrderByCodeFunc       func(ctx context.Context, code, userID, userEmail string) (*models.OrderRecord, error)
 	GetAllOrdersFunc             func(ctx context.Context, searchQuery, statusFilter string) ([]models.OrderRecord, error)
-	UpdateOrderStatusFunc        func(ctx context.Context, id, status string) error
-	GetAdminDashboardMetricsFunc func(ctx context.Context) (*models.AdminDashboardMetrics, error)
+	UpdateOrderStatusFunc            func(ctx context.Context, id, status string) error
+	SaveOrderSnapDataFunc            func(ctx context.Context, orderID, snapToken, redirectURL string, expiredAt *time.Time) error
+	FailPendingOrderFunc             func(ctx context.Context, orderID string) error
+	ProcessMidtransPaymentUpdateFunc func(ctx context.Context, notif *services.MidtransNotification) (*models.OrderRecord, bool, error)
+	ExpireStalePendingOrdersFunc     func(ctx context.Context, gracePeriod time.Duration) (int, error)
+	GetAdminDashboardMetricsFunc     func(ctx context.Context) (*models.AdminDashboardMetrics, error)
 	GetAttendanceSummaryFunc     func(ctx context.Context, eventID string) (*models.GateAttendanceSummary, error)
 	GetUserDashboardSummaryFunc  func(ctx context.Context, userID, userEmail string) (*models.UserDashboardSummary, error)
 }
@@ -208,6 +213,34 @@ func (m *MockOrderRepository) UpdateOrderStatus(ctx context.Context, id, status 
 		return m.UpdateOrderStatusFunc(ctx, id, status)
 	}
 	return nil
+}
+
+func (m *MockOrderRepository) SaveOrderSnapData(ctx context.Context, orderID, snapToken, redirectURL string, expiredAt *time.Time) error {
+	if m.SaveOrderSnapDataFunc != nil {
+		return m.SaveOrderSnapDataFunc(ctx, orderID, snapToken, redirectURL, expiredAt)
+	}
+	return nil
+}
+
+func (m *MockOrderRepository) FailPendingOrder(ctx context.Context, orderID string) error {
+	if m.FailPendingOrderFunc != nil {
+		return m.FailPendingOrderFunc(ctx, orderID)
+	}
+	return nil
+}
+
+func (m *MockOrderRepository) ProcessMidtransPaymentUpdate(ctx context.Context, notif *services.MidtransNotification) (*models.OrderRecord, bool, error) {
+	if m.ProcessMidtransPaymentUpdateFunc != nil {
+		return m.ProcessMidtransPaymentUpdateFunc(ctx, notif)
+	}
+	return nil, false, nil
+}
+
+func (m *MockOrderRepository) ExpireStalePendingOrders(ctx context.Context, gracePeriod time.Duration) (int, error) {
+	if m.ExpireStalePendingOrdersFunc != nil {
+		return m.ExpireStalePendingOrdersFunc(ctx, gracePeriod)
+	}
+	return 0, nil
 }
 
 func (m *MockOrderRepository) GetAdminDashboardMetrics(ctx context.Context) (*models.AdminDashboardMetrics, error) {

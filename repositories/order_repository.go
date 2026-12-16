@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Zyrexnn/SymphoniaTic-be/models"
+	"github.com/Zyrexnn/SymphoniaTic-be/services"
 	"github.com/Zyrexnn/SymphoniaTic-be/utils"
 	"github.com/google/uuid"
 	"github.com/lib/pq"
@@ -88,7 +89,7 @@ func (r *orderRepository) CreateOrder(ctx context.Context, req *models.CreateOrd
 		SELECT COALESCE(SUM(quantity), 0)
 		FROM orders
 		WHERE event_id = $1
-		  AND UPPER(status) NOT IN ('REFUNDED', 'CANCELLED')
+		  AND UPPER(status) NOT IN ('REFUNDED', 'CANCELLED', 'EXPIRED', 'FAILED')
 		  AND (($2 <> '' AND user_id = $2) OR LOWER(user_email) = LOWER($3))
 	`, req.EventID, authenticatedUserID, req.UserEmail).Scan(&existingPurchasedQty)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -297,7 +298,7 @@ func (r *orderRepository) CreateOrder(ctx context.Context, req *models.CreateOrd
 					SELECT 1 FROM orders
 					WHERE LOWER(user_email) = LOWER($1)
 					  AND UPPER(promo_code) = $2
-					  AND UPPER(status) NOT IN ('REFUNDED', 'CANCELLED')
+					  AND UPPER(status) NOT IN ('REFUNDED', 'CANCELLED', 'EXPIRED', 'FAILED')
 				)
 			`, req.UserEmail, promo.Code).Scan(&alreadyUsed)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -331,16 +332,26 @@ func (r *orderRepository) CreateOrder(ctx context.Context, req *models.CreateOrd
 		paymentAccountHolder = req.UserName
 	}
 
+	initialStatus := "PENDING_PAYMENT"
+	initialPaymentStatus := "pending"
+	var initialPaidAt *time.Time
+	if totalPrice <= 0 {
+		initialStatus = "ISSUED"
+		initialPaymentStatus = "settlement"
+		paidNow := now
+		initialPaidAt = &paidNow
+	}
+
 	_, err = tx.ExecContext(ctx, `
-		INSERT INTO orders (id, order_code, user_id, event_id, event_title, artist, venue, date, category_name, quantity, total_price, promo_code, discount_amount, user_name, user_email, qr_code, seat_numbers, attendee_names, checked_in_seats, status, payment_method, payment_account, payment_account_holder, created_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, '', 'ISSUED', $19, $20, $21, $22)
-	`, orderID, orderCode, authenticatedUserID, eventID, evtTitle, evtArtist, evtVenue, dateFull, catName, req.Quantity, totalPrice, appliedPromoCode, discountAmount, req.UserName, req.UserEmail, qrCode, seatNumbersStr, attendeeNamesJSON, paymentMethod, paymentAccount, paymentAccountHolder, now)
+		INSERT INTO orders (id, order_code, user_id, event_id, event_title, artist, venue, date, category_name, quantity, total_price, promo_code, discount_amount, user_name, user_email, qr_code, seat_numbers, attendee_names, checked_in_seats, status, payment_method, payment_account, payment_account_holder, payment_status, paid_at, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, '', $19, $20, $21, $22, $23, $24, $25)
+	`, orderID, orderCode, authenticatedUserID, eventID, evtTitle, evtArtist, evtVenue, dateFull, catName, req.Quantity, totalPrice, appliedPromoCode, discountAmount, req.UserName, req.UserEmail, qrCode, seatNumbersStr, attendeeNamesJSON, initialStatus, paymentMethod, paymentAccount, paymentAccountHolder, initialPaymentStatus, initialPaidAt, now)
 	if err != nil {
 		return nil, fmt.Errorf("gagal membuat data pesanan tiket: %w", err)
 	}
 
-	if authenticatedUserID != "" && models.IsEWalletPaymentMethod(paymentMethod) && paymentAccount != "" {
-		// Simpan akun e-wallet pembayaran sebagai preferensi refund default anggota bila belum tersimpan atau diperbarui.
+	if initialStatus == "ISSUED" && authenticatedUserID != "" && models.IsEWalletPaymentMethod(paymentMethod) && paymentAccount != "" {
+		// Simpan akun e-wallet pembayaran sebagai preferensi refund default anggota hanya saat pesanan langsung terbit
 		_, _ = tx.ExecContext(ctx, `
 			UPDATE users
 			SET default_refund_bank = $1, default_refund_account = $2, default_refund_holder = $3, updated_at = NOW()
@@ -400,10 +411,12 @@ func (r *orderRepository) CreateOrder(ctx context.Context, req *models.CreateOrd
 		QRCode:         qrCode,
 		SeatNumbers:    seatNumbersStr,
 		AttendeeNames:  attendeeNamesJSON,
-		Status:               "ISSUED",
+		Status:               initialStatus,
 		PaymentMethod:        paymentMethod,
 		PaymentAccount:       paymentAccount,
 		PaymentAccountHolder: paymentAccountHolder,
+		PaymentStatus:        initialPaymentStatus,
+		PaidAt:               initialPaidAt,
 		CreatedAt:            now,
 	}
 	models.BuildOrderTickets(orderRecord)
@@ -415,7 +428,10 @@ const orderWithEventSelect = `
 	       COALESCE(e.open_gate, ''), COALESCE(e.time, ''), COALESCE(e.address, ''),
 	       o.category_name, o.quantity, o.total_price, COALESCE(o.promo_code, ''), COALESCE(o.discount_amount, 0), o.user_name, o.user_email, o.qr_code, COALESCE(o.seat_numbers, ''),
 	       COALESCE(o.attendee_names, ''), COALESCE(o.checked_in_seats, ''), o.status,
-	       COALESCE(o.payment_method, 'SANDBOX_PAYMENT'), COALESCE(o.payment_account, ''), COALESCE(o.payment_account_holder, ''), o.created_at
+	       COALESCE(o.payment_method, 'SANDBOX_PAYMENT'), COALESCE(o.payment_account, ''), COALESCE(o.payment_account_holder, ''),
+	       COALESCE(o.snap_token, ''), COALESCE(o.snap_redirect_url, ''), COALESCE(o.midtrans_transaction_id, ''),
+	       COALESCE(o.midtrans_payment_type, ''), COALESCE(o.payment_status, ''), o.paid_at, o.payment_expired_at,
+	       o.created_at
 	FROM orders o
 	LEFT JOIN events e ON o.event_id = e.id
 `
@@ -426,14 +442,26 @@ type rowScanner interface {
 
 func scanOrderWithEvent(scanner rowScanner) (models.OrderRecord, error) {
 	var record models.OrderRecord
+	var paidAt, expiredAt sql.NullTime
 	err := scanner.Scan(
 		&record.ID, &record.OrderCode, &record.UserID, &record.EventID, &record.EventStatus, &record.EventTitle,
 		&record.Artist, &record.Venue, &record.Date, &record.OpenGate, &record.EventTime, &record.VenueAddress,
 		&record.CategoryName, &record.Quantity, &record.TotalPrice, &record.PromoCode, &record.DiscountAmount, &record.UserName, &record.UserEmail,
 		&record.QRCode, &record.SeatNumbers, &record.AttendeeNames, &record.CheckedInSeats, &record.Status,
-		&record.PaymentMethod, &record.PaymentAccount, &record.PaymentAccountHolder, &record.CreatedAt,
+		&record.PaymentMethod, &record.PaymentAccount, &record.PaymentAccountHolder,
+		&record.SnapToken, &record.SnapRedirectURL, &record.MidtransTransactionID,
+		&record.MidtransPaymentType, &record.PaymentStatus, &paidAt, &expiredAt,
+		&record.CreatedAt,
 	)
 	if err == nil {
+		if paidAt.Valid {
+			t := paidAt.Time
+			record.PaidAt = &t
+		}
+		if expiredAt.Valid {
+			t := expiredAt.Time
+			record.PaymentExpiredAt = &t
+		}
 		models.BuildOrderTickets(&record)
 	}
 	return record, err
@@ -799,6 +827,132 @@ func (r *orderRepository) GetAllOrders(ctx context.Context, searchQuery, statusF
 	return allOrders, nil
 }
 
+func releaseOrderInventoryTx(ctx context.Context, tx *sql.Tx, orderID, eventID, categoryName string, quantity int, promoCode string) error {
+	if quantity > 0 {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE ticket_categories
+			SET remaining_quota = remaining_quota + $1
+			WHERE event_id = $2 AND name = $3
+		`, quantity, eventID, categoryName); err != nil {
+			return fmt.Errorf("gagal mengembalikan kuota kategori tiket: %w", err)
+		}
+
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE seats
+			SET status = 'AVAILABLE', order_id = NULL
+			WHERE order_id = $1
+		`, orderID); err != nil {
+			return fmt.Errorf("gagal melepas nomor kursi pesanan: %w", err)
+		}
+	}
+
+	cleanPromo := strings.ToUpper(strings.TrimSpace(promoCode))
+	if cleanPromo != "" {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE promotions
+			SET remaining_quota = remaining_quota + 1
+			WHERE UPPER(code) = $1
+		`, cleanPromo); err != nil {
+			return fmt.Errorf("gagal mengembalikan kuota promo: %w", err)
+		}
+
+		if _, err := tx.ExecContext(ctx, `
+			DELETE FROM user_promo_usages
+			WHERE order_id = $1
+		`, orderID); err != nil {
+			return fmt.Errorf("gagal menghapus catatan pemakaian promo: %w", err)
+		}
+	}
+
+	return nil
+}
+
+func resolveMidtransTransition(currentStatus, transactionStatus, fraudStatus string) (targetStatus string, normalizedPaymentStatus string, shouldApply bool, justIssued bool) {
+	curr := strings.ToUpper(strings.TrimSpace(currentStatus))
+	txStat := strings.ToLower(strings.TrimSpace(transactionStatus))
+	fraud := strings.ToLower(strings.TrimSpace(fraudStatus))
+
+	normalizedPaymentStatus = txStat
+	if txStat == "capture" && fraud == "challenge" {
+		normalizedPaymentStatus = "challenge"
+	}
+
+	// Pesanan yang sudah lunas, dipakai check-in, atau direfund tidak boleh ditimpa oleh notifikasi terlambat atau duplikat
+	switch curr {
+	case "ISSUED", "VERIFIED", "REMINDED", "CHECKED_IN", "REFUND_REQUESTED", "REFUNDED":
+		return curr, normalizedPaymentStatus, false, false
+	}
+
+	switch txStat {
+	case "settlement":
+		if curr == "PENDING_PAYMENT" {
+			return "ISSUED", "settlement", true, true
+		}
+		return curr, "settlement", false, false
+	case "capture":
+		if fraud == "" || fraud == "accept" {
+			if curr == "PENDING_PAYMENT" {
+				return "ISSUED", "capture", true, true
+			}
+			return curr, "capture", false, false
+		}
+		if fraud == "challenge" {
+			return "PENDING_PAYMENT", "challenge", curr == "PENDING_PAYMENT", false
+		}
+		if curr == "PENDING_PAYMENT" {
+			return "CANCELLED", "deny", true, false
+		}
+		return curr, "deny", false, false
+	case "pending":
+		return curr, "pending", curr == "PENDING_PAYMENT", false
+	case "expire":
+		if curr == "PENDING_PAYMENT" {
+			return "EXPIRED", "expire", true, false
+		}
+		return curr, "expire", false, false
+	case "cancel", "deny", "failure":
+		if curr == "PENDING_PAYMENT" {
+			return "CANCELLED", txStat, true, false
+		}
+		return curr, txStat, false, false
+	default:
+		return curr, normalizedPaymentStatus, false, false
+	}
+}
+
+func validateAdminOrderStatusTransition(currentStatus, targetStatus string) error {
+	curr := strings.ToUpper(strings.TrimSpace(currentStatus))
+	target := strings.ToUpper(strings.TrimSpace(targetStatus))
+	if target == "REMINDER" {
+		target = "REMINDED"
+	}
+	if curr == target {
+		return nil
+	}
+
+	switch curr {
+	case "PENDING_PAYMENT":
+		if target == "CANCELLED" || target == "EXPIRED" || target == "FAILED" {
+			return nil
+		}
+		return fmt.Errorf("%w: pesanan PENDING_PAYMENT hanya dapat dibatalkan atau dikonfirmasi melalui sinkronisasi Midtrans", ErrInvalidOrderStatusTransition)
+	case "EXPIRED", "FAILED", "REFUNDED":
+		return fmt.Errorf("%w: pesanan berstatus %s tidak dapat diubah kembali menjadi %s", ErrInvalidOrderStatusTransition, curr, target)
+	case "CANCELLED":
+		if target == "REFUNDED" {
+			return nil
+		}
+		return fmt.Errorf("%w: pesanan berstatus CANCELLED tidak dapat diaktifkan kembali menjadi %s", ErrInvalidOrderStatusTransition, target)
+	case "CHECKED_IN":
+		return fmt.Errorf("%w: pesanan yang sudah CHECKED_IN tidak dapat diubah menjadi %s", ErrInvalidOrderStatusTransition, target)
+	default:
+		if target == "PENDING_PAYMENT" || target == "FAILED" {
+			return fmt.Errorf("%w: pesanan aktif %s tidak dapat diturunkan menjadi %s", ErrInvalidOrderStatusTransition, curr, target)
+		}
+		return nil
+	}
+}
+
 func (r *orderRepository) UpdateOrderStatus(ctx context.Context, id, status string) error {
 	normalizedTarget := strings.ToUpper(strings.TrimSpace(status))
 	if normalizedTarget == "REMINDER" {
@@ -812,19 +966,23 @@ func (r *orderRepository) UpdateOrderStatus(ctx context.Context, id, status stri
 	defer tx.Rollback()
 
 	// Penguncian baris FOR UPDATE mencegah race condition saat transisi status berpotensi mengembalikan kuota tiket
-	var currentStatus, eventID, categoryName string
+	var currentStatus, eventID, categoryName, promoCode string
 	var quantity int
 	err = tx.QueryRowContext(ctx, `
-		SELECT status, event_id, category_name, quantity
+		SELECT status, event_id, category_name, quantity, COALESCE(promo_code, '')
 		FROM orders
 		WHERE id = $1
 		FOR UPDATE
-	`, id).Scan(&currentStatus, &eventID, &categoryName, &quantity)
+	`, id).Scan(&currentStatus, &eventID, &categoryName, &quantity, &promoCode)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return ErrNotFound
 		}
 		return fmt.Errorf("gagal mengambil data pesanan untuk pembaruan status: %w", err)
+	}
+
+	if err := validateAdminOrderStatusTransition(currentStatus, normalizedTarget); err != nil {
+		return err
 	}
 
 	_, err = tx.ExecContext(ctx, "UPDATE orders SET status = $1 WHERE id = $2", normalizedTarget, id)
@@ -833,26 +991,12 @@ func (r *orderRepository) UpdateOrderStatus(ctx context.Context, id, status stri
 	}
 
 	normalizedCurrent := strings.ToUpper(strings.TrimSpace(currentStatus))
-	isFromActive := normalizedCurrent == "ISSUED" || normalizedCurrent == "VERIFIED" || normalizedCurrent == "REMINDED"
-	isToInactive := normalizedTarget == "CANCELLED" || normalizedTarget == "REFUNDED"
+	isFromActive := normalizedCurrent == "PENDING_PAYMENT" || normalizedCurrent == "ISSUED" || normalizedCurrent == "VERIFIED" || normalizedCurrent == "REMINDED"
+	isToInactive := normalizedTarget == "CANCELLED" || normalizedTarget == "REFUNDED" || normalizedTarget == "EXPIRED" || normalizedTarget == "FAILED"
 
-	if isFromActive && isToInactive && quantity > 0 {
-		_, err = tx.ExecContext(ctx, `
-			UPDATE ticket_categories
-			SET remaining_quota = remaining_quota + $1
-			WHERE event_id = $2 AND name = $3
-		`, quantity, eventID, categoryName)
-		if err != nil {
-			return fmt.Errorf("gagal mengembalikan kuota kategori tiket: %w", err)
-		}
-
-		_, err = tx.ExecContext(ctx, `
-			UPDATE seats
-			SET status = 'AVAILABLE', order_id = NULL
-			WHERE order_id = $1
-		`, id)
-		if err != nil {
-			return fmt.Errorf("gagal melepas nomor kursi pesanan: %w", err)
+	if isFromActive && isToInactive {
+		if err := releaseOrderInventoryTx(ctx, tx, id, eventID, categoryName, quantity, promoCode); err != nil {
+			return err
 		}
 	}
 
@@ -861,6 +1005,215 @@ func (r *orderRepository) UpdateOrderStatus(ctx context.Context, id, status stri
 	}
 
 	return nil
+}
+
+func (r *orderRepository) SaveOrderSnapData(ctx context.Context, orderID, snapToken, redirectURL string, expiredAt *time.Time) error {
+	_, err := r.db.ExecContext(ctx, `
+		UPDATE orders
+		SET snap_token = $1,
+		    snap_redirect_url = $2,
+		    payment_expired_at = $3
+		WHERE id = $4
+	`, strings.TrimSpace(snapToken), strings.TrimSpace(redirectURL), expiredAt, orderID)
+	if err != nil {
+		return fmt.Errorf("gagal menyimpan token pembayaran Midtrans: %w", err)
+	}
+	return nil
+}
+
+func (r *orderRepository) FailPendingOrder(ctx context.Context, orderID string) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("gagal memulai transaksi pembatalan pesanan tertunda: %w", err)
+	}
+	defer tx.Rollback()
+
+	var currentStatus, eventID, categoryName, promoCode string
+	var quantity int
+	err = tx.QueryRowContext(ctx, `
+		SELECT status, event_id, category_name, quantity, COALESCE(promo_code, '')
+		FROM orders
+		WHERE id = $1
+		FOR UPDATE
+	`, orderID).Scan(&currentStatus, &eventID, &categoryName, &quantity, &promoCode)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return fmt.Errorf("gagal mengunci pesanan tertunda: %w", err)
+	}
+
+	if strings.ToUpper(strings.TrimSpace(currentStatus)) != "PENDING_PAYMENT" {
+		return nil
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE orders
+		SET status = 'FAILED', payment_status = 'failure'
+		WHERE id = $1
+	`, orderID); err != nil {
+		return fmt.Errorf("gagal menandai pesanan gagal: %w", err)
+	}
+
+	if err := releaseOrderInventoryTx(ctx, tx, orderID, eventID, categoryName, quantity, promoCode); err != nil {
+		return err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("gagal menyimpan kompensasi pesanan gagal: %w", err)
+	}
+	return nil
+}
+
+func (r *orderRepository) ProcessMidtransPaymentUpdate(ctx context.Context, notif *services.MidtransNotification) (*models.OrderRecord, bool, error) {
+	if notif == nil || strings.TrimSpace(notif.OrderID) == "" {
+		return nil, false, ErrNotFound
+	}
+
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, false, fmt.Errorf("gagal memulai transaksi pembaruan pembayaran Midtrans: %w", err)
+	}
+	defer tx.Rollback()
+
+	var (
+		orderID, currentStatus, eventID, categoryName, promoCode string
+		userID, currentMethod, paymentAccount, accountHolder     string
+		quantity                                                 int
+	)
+	err = tx.QueryRowContext(ctx, `
+		SELECT id, status, event_id, category_name, quantity, COALESCE(promo_code, ''),
+		       COALESCE(user_id, ''), COALESCE(payment_method, ''), COALESCE(payment_account, ''), COALESCE(payment_account_holder, '')
+		FROM orders
+		WHERE LOWER(order_code) = LOWER($1)
+		FOR UPDATE
+	`, strings.TrimSpace(notif.OrderID)).Scan(
+		&orderID, &currentStatus, &eventID, &categoryName, &quantity, &promoCode,
+		&userID, &currentMethod, &paymentAccount, &accountHolder,
+	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, false, ErrNotFound
+		}
+		return nil, false, fmt.Errorf("gagal mengunci data pesanan untuk notifikasi Midtrans: %w", err)
+	}
+
+	targetStatus, normalizedPayStatus, shouldApply, justIssued := resolveMidtransTransition(
+		currentStatus, notif.TransactionStatus, notif.FraudStatus,
+	)
+	if !shouldApply {
+		_ = tx.Rollback()
+		existing, fetchErr := r.GetOrderByID(ctx, orderID)
+		return existing, false, fetchErr
+	}
+
+	mappedMethod := models.MapMidtransPaymentMethod(notif.PaymentType, notif.PrimaryBank(), currentMethod)
+	var paidAt interface{}
+	if justIssued {
+		paidAt = time.Now()
+	}
+
+	_, err = tx.ExecContext(ctx, `
+		UPDATE orders
+		SET status = $1,
+		    payment_method = $2,
+		    midtrans_transaction_id = COALESCE(NULLIF($3, ''), midtrans_transaction_id),
+		    midtrans_payment_type = COALESCE(NULLIF($4, ''), midtrans_payment_type),
+		    payment_status = $5,
+		    paid_at = COALESCE(paid_at, $6)
+		WHERE id = $7
+	`, targetStatus, mappedMethod, strings.TrimSpace(notif.TransactionID), strings.TrimSpace(notif.PaymentType), normalizedPayStatus, paidAt, orderID)
+	if err != nil {
+		return nil, false, fmt.Errorf("gagal memperbarui status pembayaran Midtrans: %w", err)
+	}
+
+	if justIssued && userID != "" && models.IsEWalletPaymentMethod(mappedMethod) && strings.TrimSpace(paymentAccount) != "" {
+		_, _ = tx.ExecContext(ctx, `
+			UPDATE users
+			SET default_refund_bank = $1, default_refund_account = $2, default_refund_holder = $3, updated_at = NOW()
+			WHERE id = $4
+		`, models.FormatPaymentMethodLabel(mappedMethod), strings.TrimSpace(paymentAccount), strings.TrimSpace(accountHolder), userID)
+	}
+
+	if strings.ToUpper(strings.TrimSpace(currentStatus)) == "PENDING_PAYMENT" && (targetStatus == "EXPIRED" || targetStatus == "CANCELLED") {
+		if err := releaseOrderInventoryTx(ctx, tx, orderID, eventID, categoryName, quantity, promoCode); err != nil {
+			return nil, false, err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, false, fmt.Errorf("gagal konfirmasi transaksi notifikasi Midtrans: %w", err)
+	}
+
+	updatedOrder, fetchErr := r.GetOrderByID(ctx, orderID)
+	if fetchErr != nil {
+		return nil, justIssued, fetchErr
+	}
+	return updatedOrder, justIssued, nil
+}
+
+func (r *orderRepository) ExpireStalePendingOrders(ctx context.Context, gracePeriod time.Duration) (int, error) {
+	cutoff := time.Now().Add(-gracePeriod)
+
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("gagal memulai transaksi pembersihan pesanan kedaluwarsa: %w", err)
+	}
+	defer tx.Rollback()
+
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id, event_id, category_name, quantity, COALESCE(promo_code, '')
+		FROM orders
+		WHERE status = 'PENDING_PAYMENT'
+		  AND payment_expired_at IS NOT NULL
+		  AND payment_expired_at < $1
+		FOR UPDATE SKIP LOCKED
+	`, cutoff)
+	if err != nil {
+		return 0, fmt.Errorf("gagal mencari pesanan tertunda yang kedaluwarsa: %w", err)
+	}
+
+	type staleOrder struct {
+		id, eventID, categoryName, promoCode string
+		quantity                             int
+	}
+	var staleList []staleOrder
+	for rows.Next() {
+		var item staleOrder
+		if err := rows.Scan(&item.id, &item.eventID, &item.categoryName, &item.quantity, &item.promoCode); err != nil {
+			rows.Close()
+			return 0, fmt.Errorf("gagal membaca pesanan kedaluwarsa: %w", err)
+		}
+		staleList = append(staleList, item)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, fmt.Errorf("kesalahan iterasi pesanan kedaluwarsa: %w", err)
+	}
+	rows.Close()
+
+	if len(staleList) == 0 {
+		return 0, nil
+	}
+
+	for _, item := range staleList {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE orders
+			SET status = 'EXPIRED', payment_status = 'expire'
+			WHERE id = $1
+		`, item.id); err != nil {
+			return 0, fmt.Errorf("gagal memperbarui pesanan kedaluwarsa %s: %w", item.id, err)
+		}
+		if err := releaseOrderInventoryTx(ctx, tx, item.id, item.eventID, item.categoryName, item.quantity, item.promoCode); err != nil {
+			return 0, err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("gagal konfirmasi pembersihan pesanan kedaluwarsa: %w", err)
+	}
+
+	return len(staleList), nil
 }
 
 func (r *orderRepository) GetAdminDashboardMetrics(ctx context.Context) (*models.AdminDashboardMetrics, error) {

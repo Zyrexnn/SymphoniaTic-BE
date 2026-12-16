@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Zyrexnn/SymphoniaTic-be/models"
+	"github.com/Zyrexnn/SymphoniaTic-be/services"
 )
 
 var (
@@ -42,8 +43,9 @@ var (
 	ErrStaffLastSuperAdmin    = errors.New("sistem wajib memiliki minimal satu akun SUPER_ADMIN yang aktif")
 	ErrStaffInactive          = errors.New("akun staf ini sedang dinonaktifkan oleh Super Admin")
 	ErrEventCancelled         = errors.New("acara konser ini telah dibatalkan oleh penyelenggara")
-	ErrEventAlreadyCancelled  = errors.New("konser sudah berstatus dibatalkan")
-	ErrOpenGateConflict       = errors.New("waktu open gate lama tidak lebih awal dari waktu konser baru")
+	ErrEventAlreadyCancelled        = errors.New("konser sudah berstatus dibatalkan")
+	ErrOpenGateConflict             = errors.New("waktu open gate lama tidak lebih awal dari waktu konser baru")
+	ErrInvalidOrderStatusTransition = errors.New("perubahan status pesanan ini tidak diizinkan")
 )
 
 type ErrOTPWrongCode struct {
@@ -81,6 +83,10 @@ type OrderRepository interface {
 	GetUserOrderByCode(ctx context.Context, code, userID, userEmail string) (*models.OrderRecord, error)
 	GetAllOrders(ctx context.Context, searchQuery, statusFilter string) ([]models.OrderRecord, error)
 	UpdateOrderStatus(ctx context.Context, id, status string) error
+	SaveOrderSnapData(ctx context.Context, orderID, snapToken, redirectURL string, expiredAt *time.Time) error
+	FailPendingOrder(ctx context.Context, orderID string) error
+	ProcessMidtransPaymentUpdate(ctx context.Context, notif *services.MidtransNotification) (*models.OrderRecord, bool, error)
+	ExpireStalePendingOrders(ctx context.Context, gracePeriod time.Duration) (int, error)
 	GetAdminDashboardMetrics(ctx context.Context) (*models.AdminDashboardMetrics, error)
 	GetAttendanceSummary(ctx context.Context, eventID string) (*models.GateAttendanceSummary, error)
 	GetUserDashboardSummary(ctx context.Context, userID, userEmail string) (*models.UserDashboardSummary, error)
