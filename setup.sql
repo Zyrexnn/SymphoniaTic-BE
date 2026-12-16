@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS orders (
     order_code VARCHAR(100) UNIQUE NOT NULL,
     user_id VARCHAR(64) DEFAULT '',
     event_id VARCHAR(64) NOT NULL REFERENCES events(id),
+    category_id VARCHAR(64) DEFAULT '',
     event_title VARCHAR(255) NOT NULL,
     artist VARCHAR(255) NOT NULL,
     venue VARCHAR(255) NOT NULL,
@@ -275,6 +276,13 @@ CREATE TABLE IF NOT EXISTS email_broadcast_recipients (
 CREATE INDEX IF NOT EXISTS idx_email_broadcasts_created_at ON email_broadcasts(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_email_broadcasts_target_event ON email_broadcasts(target_event_id);
 CREATE INDEX IF NOT EXISTS idx_broadcast_recipients_bcast_status ON email_broadcast_recipients(broadcast_id, status);
+
+CREATE TABLE IF NOT EXISTS email_unsubscribes (
+    email VARCHAR(255) PRIMARY KEY,
+    token VARCHAR(64) UNIQUE NOT NULL,
+    opted_out BOOLEAN NOT NULL DEFAULT FALSE,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
 
 INSERT INTO promotions (id, code, description, discount_type, discount_value, min_order_amount, max_discount_amount, is_member_only, is_active, quota, remaining_quota, valid_from, valid_until)
 VALUES

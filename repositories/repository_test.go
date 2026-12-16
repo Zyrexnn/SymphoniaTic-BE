@@ -723,6 +723,49 @@ func TestOrderRepository_AdminMetricsIncludesReminded(t *testing.T) {
 	if statusFilteredCalls != 4 {
 		t.Fatalf("Ekspektasi 4 query metrik memfilter status aktif termasuk REMINDED, didapat %d", statusFilteredCalls)
 	}
+
+	var timelineQuery string
+	for _, c := range state.calls {
+		if strings.Contains(c.query, "DATE_TRUNC('month', created_at)") {
+			timelineQuery = c.query
+			break
+		}
+	}
+	if !strings.Contains(timelineQuery, "DATE_TRUNC('month', NOW()) - INTERVAL '5 months'") {
+		t.Fatalf("Query timeline wajib memfilter 6 bulan terakhir dengan DATE_TRUNC('month', NOW()) - INTERVAL '5 months', dapat: %s", timelineQuery)
+	}
+	if strings.Contains(strings.ToUpper(timelineQuery), "LIMIT 6") {
+		t.Fatalf("Query timeline tidak boleh memakai LIMIT 6 yang mengambil 6 bulan terlama: %s", timelineQuery)
+	}
+	if !strings.Contains(timelineQuery, "'Mon YYYY'") {
+		t.Fatalf("Query timeline harus membedakan tahun dengan format 'Mon YYYY': %s", timelineQuery)
+	}
+}
+
+func TestOrderRepository_GetUserDashboardSummaryUsesEventDateTime(t *testing.T) {
+	ctx := context.Background()
+	state := &stubDBState{
+		queryRouter: func(query string, args []driver.Value) stubQueryResult {
+			return stubQueryResult{
+				columns: []string{"total", "upcoming", "past", "refunds"},
+				rows:    [][]driver.Value{{int64(2), int64(1), int64(1), int64(0)}},
+			}
+		},
+	}
+	summary, err := NewOrderRepository(newStubDB(t, state)).GetUserDashboardSummary(ctx, "usr-1", "budi@example.com")
+	if err != nil {
+		t.Fatalf("GetUserDashboardSummary gagal: %v", err)
+	}
+	if summary.UpcomingEventsCount != 1 || summary.PastEventsCount != 1 {
+		t.Fatalf("summary tidak sesuai: %+v", summary)
+	}
+	if len(state.calls) == 0 {
+		t.Fatal("tidak ada query tercatat")
+	}
+	q := state.calls[0].query
+	if !strings.Contains(q, "e.event_date_time > NOW()") || !strings.Contains(q, "e.event_date_time <= NOW()") {
+		t.Fatalf("query dashboard harus membedakan konser mendatang dan selesai lewat e.event_date_time: %s", q)
+	}
 }
 
 func TestEventRepository_UpdateAndDeleteGuards(t *testing.T) {

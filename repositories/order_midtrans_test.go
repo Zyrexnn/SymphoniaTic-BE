@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Zyrexnn/SymphoniaTic-be/models"
 	"github.com/Zyrexnn/SymphoniaTic-be/services"
 )
 
@@ -79,6 +80,26 @@ func TestResolveMidtransTransition(t *testing.T) {
 			fraudStatus:     "",
 			wantTarget:      "CANCELLED",
 			wantPayStatus:   "deny",
+			wantShouldApply: true,
+			wantJustIssued:  false,
+		},
+		{
+			name:            "CANCELLED + settlement ditandai PAID_AFTER_CANCEL",
+			currentStatus:   "CANCELLED",
+			txStatus:        "settlement",
+			fraudStatus:     "accept",
+			wantTarget:      "PAID_AFTER_CANCEL",
+			wantPayStatus:   "settlement",
+			wantShouldApply: true,
+			wantJustIssued:  false,
+		},
+		{
+			name:            "EXPIRED + capture accept ditandai PAID_AFTER_CANCEL",
+			currentStatus:   "EXPIRED",
+			txStatus:        "capture",
+			fraudStatus:     "accept",
+			wantTarget:      "PAID_AFTER_CANCEL",
+			wantPayStatus:   "capture",
 			wantShouldApply: true,
 			wantJustIssued:  false,
 		},
@@ -497,4 +518,124 @@ func TestRefundRepository_PromoRollbackAndWithdraw(t *testing.T) {
 			t.Fatalf("Ekspektasi ErrInvalidOrderStatusTransition untuk refund WITHDRAWN, dapat %v", err)
 		}
 	})
+}
+
+func TestValidateAdminOrderStatusTransition_RefundRequestedToRefundedRejected(t *testing.T) {
+	err := validateAdminOrderStatusTransition("REFUND_REQUESTED", "REFUNDED")
+	if !errors.Is(err, ErrInvalidOrderStatusTransition) {
+		t.Fatalf("ekspektasi ErrInvalidOrderStatusTransition, dapat %v", err)
+	}
+	if err := validateAdminOrderStatusTransition("ISSUED", "CANCELLED"); err != nil {
+		t.Fatalf("ISSUED ke CANCELLED harus boleh, dapat %v", err)
+	}
+}
+
+func TestDefaultPaymentExpiry(t *testing.T) {
+	t.Setenv("MIDTRANS_EXPIRY_MINUTES", "")
+	now := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	if got := defaultPaymentExpiry(now); !got.Equal(now.Add(15 * time.Minute)) {
+		t.Fatalf("default 15 menit, dapat %v", got)
+	}
+	t.Setenv("MIDTRANS_EXPIRY_MINUTES", "30")
+	if got := defaultPaymentExpiry(now); !got.Equal(now.Add(30 * time.Minute)) {
+		t.Fatalf("kustom 30 menit, dapat %v", got)
+	}
+}
+
+func TestReleaseCategoryQuotaPrefersCategoryID(t *testing.T) {
+	ctx := context.Background()
+	state := &stubDBState{
+		queryRouter: func(query string, args []driver.Value) stubQueryResult {
+			if strings.Contains(query, "SELECT status, event_id, category_name, quantity") {
+				return stubQueryResult{
+					columns: []string{"status", "event_id", "category_name", "quantity", "promo_code"},
+					rows:    [][]driver.Value{{"PENDING_PAYMENT", "evt-1", "VIP Pit", int64(1), ""}},
+				}
+			}
+			if strings.Contains(query, "SELECT COALESCE(category_id, '') FROM orders") {
+				return stubQueryResult{columns: []string{"category_id"}, rows: [][]driver.Value{{"cat-vip-1"}}}
+			}
+			return stubQueryResult{}
+		},
+	}
+	repo := NewOrderRepository(newStubDB(t, state))
+	if err := repo.FailPendingOrder(ctx, "ord-cat-1"); err != nil {
+		t.Fatalf("FailPendingOrder gagal: %v", err)
+	}
+	found := false
+	for _, c := range state.calls {
+		if strings.Contains(c.query, "UPDATE ticket_categories") && strings.Contains(c.query, "WHERE id = $2") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("ekspektasi pelepasan kuota memakai category_id (WHERE id = $2)")
+	}
+}
+
+func TestOrderRepository_CreateOrderTakesPurchaseAdvisoryLock(t *testing.T) {
+	ctx := context.Background()
+	futureConcert := time.Now().Add(48 * time.Hour)
+	state := &stubDBState{
+		queryRouter: func(query string, args []driver.Value) stubQueryResult {
+			switch {
+			case strings.Contains(query, "FROM events"):
+				return stubQueryResult{
+					columns: []string{"title", "artist", "venue", "date", "time", "open_gate", "address", "is_closed", "status", "event_date_time", "sales_end_at"},
+					rows:    [][]driver.Value{{"Simfoni", "Orkestra", "Aula", "2027-04-18", "19:30", "18:00", "Jl", false, "SCHEDULED", futureConcert, nil}},
+				}
+			case strings.Contains(query, "SUM(quantity)") && strings.Contains(query, "FROM orders"):
+				return stubQueryResult{columns: []string{"existing_qty"}, rows: [][]driver.Value{{int64(0)}}}
+			case strings.Contains(query, "FROM ticket_categories"):
+				return stubQueryResult{
+					columns: []string{"id", "event_id", "name", "price", "quota", "remaining_quota"},
+					rows:    [][]driver.Value{{"cat-vip", "evt-1", "VIP Pit", float64(750000), int64(14), int64(14)}},
+				}
+			default:
+				return stubQueryResult{}
+			}
+		},
+	}
+	rec, _ := NewOrderRepository(newStubDB(t, state)).CreateOrder(ctx, &models.CreateOrderRequest{
+		EventID: "evt-1", TicketCategoryID: "cat-vip", Quantity: 1, UserName: "Budi", UserEmail: "budi@example.com",
+	}, "usr-1")
+	locked := false
+	for _, c := range state.calls {
+		if strings.Contains(c.query, "pg_advisory_xact_lock") {
+			locked = true
+		}
+	}
+	if !locked {
+		t.Fatal("ekspektasi CreateOrder mengambil pg_advisory_xact_lock")
+	}
+	if rec == nil || rec.PaymentExpiredAt == nil {
+		t.Fatalf("ekspektasi PaymentExpiredAt terisi pada CreateOrder PENDING_PAYMENT, dapat %+v", rec)
+	}
+}
+
+func TestValidateAdminOrderStatusTransition_RefundRequestedAndLatePayment(t *testing.T) {
+	cases := []struct {
+		name    string
+		current string
+		target  string
+		wantErr bool
+	}{
+		{"REFUND_REQUESTED ke REFUNDED ditolak", "REFUND_REQUESTED", "REFUNDED", true},
+		{"REFUND_REQUESTED ke ISSUED ditolak", "REFUND_REQUESTED", "ISSUED", true},
+		{"REFUND_REQUESTED ke CANCELLED ditolak", "REFUND_REQUESTED", "CANCELLED", true},
+		{"REFUND_REQUESTED ke VERIFIED ditolak", "REFUND_REQUESTED", "VERIFIED", true},
+		{"PAID_AFTER_CANCEL ke ISSUED ditolak", "PAID_AFTER_CANCEL", "ISSUED", true},
+		{"PAID_AFTER_CANCEL ke REFUNDED boleh", "PAID_AFTER_CANCEL", "REFUNDED", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateAdminOrderStatusTransition(tc.current, tc.target)
+			if tc.wantErr && !errors.Is(err, ErrInvalidOrderStatusTransition) {
+				t.Fatalf("ekspektasi ErrInvalidOrderStatusTransition, dapat %v", err)
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("ekspektasi nil, dapat %v", err)
+			}
+		})
+	}
 }

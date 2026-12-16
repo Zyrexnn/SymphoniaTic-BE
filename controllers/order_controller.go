@@ -52,15 +52,19 @@ func (c *OrderController) CreateOrder(ctx *fiber.Ctx) error {
 	}
 
 	var authenticatedUserID string
-	rawAuthHeader := ctx.Get("Authorization")
-	if rawAuthHeader != "" && strings.HasPrefix(rawAuthHeader, "Bearer ") {
-		rawBearerToken := strings.TrimPrefix(rawAuthHeader, "Bearer ")
+	rawAuthHeader := strings.TrimSpace(ctx.Get("Authorization"))
+	if rawAuthHeader != "" {
+		if !strings.HasPrefix(rawAuthHeader, "Bearer ") {
+			return utils.ResponseUnauthorized(ctx, "Format token otorisasi tidak valid.")
+		}
+		rawBearerToken := strings.TrimSpace(strings.TrimPrefix(rawAuthHeader, "Bearer "))
 		claims, err := utils.ValidateUserToken(rawBearerToken)
-		if err == nil && claims != nil {
-			authenticatedUserID = claims.UserID
-			if createOrderReq.UserEmail == "" {
-				createOrderReq.UserEmail = claims.Email
-			}
+		if err != nil || claims == nil {
+			return utils.ResponseUnauthorized(ctx, "Token sesi tidak valid atau telah kedaluwarsa.")
+		}
+		authenticatedUserID = claims.UserID
+		if createOrderReq.UserEmail == "" {
+			createOrderReq.UserEmail = claims.Email
 		}
 	}
 

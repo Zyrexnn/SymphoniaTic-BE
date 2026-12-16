@@ -206,6 +206,8 @@ func setupRouterWithStaff(
 	requireAdminOnly := middleware.RequireAdminAuth("ADMIN")
 	requireGateOrAdmin := middleware.RequireAdminAuth("ADMIN", "PETUGAS")
 
+	admin.Get("/me", requireGateOrAdmin, adminCtrl.GetAdminMe)
+
 	admin.Get("/staff", requireSuperAdminOnly, staffCtrl.GetAllStaff)
 	admin.Post("/staff", requireSuperAdminOnly, staffCtrl.CreateStaff)
 	admin.Put("/staff/:id", requireSuperAdminOnly, staffCtrl.UpdateStaff)

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -399,6 +400,7 @@ func TestEventController_UpdateEvent(t *testing.T) {
 		app := setupEventControllerTest(mockRepo)
 		payload := models.UpdateEventRequest{
 			Title:    "Judul Konser Baru Diperbarui",
+			Artist:   "Jakarta Philharmonic",
 			Venue:    "Aula Simfonia Lantai 2",
 			Date:     "Minggu, 18 April 2027",
 			Time:     "19:30 WIB",
@@ -423,8 +425,8 @@ func TestEventController_UpdateEvent(t *testing.T) {
 		app := setupEventControllerTest(mockRepo)
 
 		for _, payload := range []models.UpdateEventRequest{
-			{Title: "Tanpa Open Gate", Time: "14:21 WIB", OpenGate: ""},
-			{Title: "Open Gate Terlambat", Time: "14:21 WIB", OpenGate: "18:00 WIB"},
+			{Title: "Tanpa Open Gate", Artist: "Jakarta Philharmonic", Venue: "Aula Simfonia", Date: "Minggu, 18 April 2027", Time: "14:21 WIB", OpenGate: ""},
+			{Title: "Open Gate Terlambat", Artist: "Jakarta Philharmonic", Venue: "Aula Simfonia", Date: "Minggu, 18 April 2027", Time: "14:21 WIB", OpenGate: "18:00 WIB"},
 		} {
 			bodyBytes, _ := json.Marshal(payload)
 			req := httptest.NewRequest("PUT", "/api/v1/admin/events/evt-01", bytes.NewBuffer(bodyBytes))
@@ -449,6 +451,8 @@ func TestEventController_UpdateEvent(t *testing.T) {
 		app := setupEventControllerTest(mockRepo)
 		payload := models.UpdateEventRequest{
 			Title:    "Judul Baru",
+			Artist:   "Jakarta Philharmonic",
+			Venue:    "Aula Simfonia",
 			Date:     "Minggu, 18 April 2027",
 			Time:     "19:30 WIB",
 			OpenGate: "18:00 WIB",
@@ -475,6 +479,8 @@ func TestEventController_UpdateEvent(t *testing.T) {
 
 		payload := models.UpdateEventRequest{
 			Title:      "Judul Baru",
+			Artist:     "Jakarta Philharmonic",
+			Venue:      "Aula Simfonia",
 			Date:       "2026-12-30",
 			Time:       "19:30 WIB",
 			OpenGate:   "18:00 WIB",
@@ -1161,4 +1167,65 @@ func TestEventController_LifecycleActions(t *testing.T) {
 			t.Fatalf("Broadcast otomatis pembatalan tidak tercatat dengan benar: %+v", createdBroadcast)
 		}
 	})
+}
+
+func TestEventController_CreateEventRejectsInvalidCategory(t *testing.T) {
+	mockRepo := &repositories.MockEventRepository{}
+	app := setupEventControllerTest(mockRepo)
+	cases := []struct {
+		name string
+		body string
+	}{
+		{"harga negatif", `{"title":"Simfoni","artist":"Orkestra","venue":"Aula","date":"15 Agustus 2027","time":"19:30 WIB","openGate":"18:00 WIB","description":"Desc","categories":[{"name":"VIP","price":-100,"quota":10}]}`},
+		{"harga nol", `{"title":"Simfoni","artist":"Orkestra","venue":"Aula","date":"15 Agustus 2027","time":"19:30 WIB","openGate":"18:00 WIB","description":"Desc","categories":[{"name":"VIP","price":0,"quota":10}]}`},
+		{"kuota nol", `{"title":"Simfoni","artist":"Orkestra","venue":"Aula","date":"15 Agustus 2027","time":"19:30 WIB","openGate":"18:00 WIB","description":"Desc","categories":[{"name":"VIP","price":250000,"quota":0}]}`},
+		{"nama kosong", `{"title":"Simfoni","artist":"Orkestra","venue":"Aula","date":"15 Agustus 2027","time":"19:30 WIB","openGate":"18:00 WIB","description":"Desc","categories":[{"name":"  ","price":250000,"quota":10}]}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest("POST", "/api/v1/admin/events", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			resp, err := app.Test(req, -1)
+			if err != nil {
+				t.Fatalf("request gagal: %v", err)
+			}
+			if resp.StatusCode != http.StatusBadRequest {
+				t.Fatalf("ekspektasi 400, dapat %d", resp.StatusCode)
+			}
+		})
+	}
+}
+
+func TestEventController_UpdateEventRejectsMissingRequiredFields(t *testing.T) {
+	var captured *models.UpdateEventRequest
+	mockRepo := &repositories.MockEventRepository{
+		UpdateEventFunc: func(ctx context.Context, id string, req *models.UpdateEventRequest) error {
+			captured = req
+			return nil
+		},
+	}
+	app := setupEventControllerTest(mockRepo)
+
+	reqEmpty := httptest.NewRequest("PUT", "/api/v1/admin/events/evt-1", strings.NewReader(`{"title":"","artist":"Orkestra","venue":"Aula","date":"15 Agustus 2027","time":"19:30 WIB","openGate":"18:00 WIB"}`))
+	reqEmpty.Header.Set("Content-Type", "application/json")
+	resp, err := app.Test(reqEmpty, -1)
+	if err != nil {
+		t.Fatalf("request gagal: %v", err)
+	}
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("ekspektasi 400 saat title kosong, dapat %d", resp.StatusCode)
+	}
+
+	reqValid := httptest.NewRequest("PUT", "/api/v1/admin/events/evt-1", strings.NewReader(`{"title":"Simfoni","artist":"Orkestra","venue":"Aula","date":"15 Agustus 2027","time":"19:30 WIB","openGate":"18:00 WIB"}`))
+	reqValid.Header.Set("Content-Type", "application/json")
+	respValid, err := app.Test(reqValid, -1)
+	if err != nil {
+		t.Fatalf("request gagal: %v", err)
+	}
+	if respValid.StatusCode != http.StatusOK {
+		t.Fatalf("ekspektasi 200 saat payload valid, dapat %d", respValid.StatusCode)
+	}
+	if captured == nil || captured.CategoryBadgeColor == "" {
+		t.Fatalf("CategoryBadgeColor harus terisi default saat kosong, dapat %+v", captured)
+	}
 }

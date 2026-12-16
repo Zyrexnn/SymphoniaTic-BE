@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -215,4 +216,58 @@ func TestTicketController_CheckInEdgeCases(t *testing.T) {
 			t.Fatalf("Ekspektasi 400 Bad Request, dapat %d", resp.StatusCode)
 		}
 	})
+}
+
+func TestTicketController_LookupPublicSanitized(t *testing.T) {
+	mockRepo := &repositories.MockOrderRepository{
+		LookupTicketByCodeFunc: func(ctx context.Context, code string) (*models.OrderRecord, error) {
+			return &models.OrderRecord{
+				ID: "ord-1", OrderCode: code, EventTitle: "Simfoni", UserName: "Budi",
+				UserEmail: "budi@example.com", UserID: "usr-1", Status: "ISSUED",
+				PaymentAccount: "08123456789", PaymentAccountHolder: "Budi",
+				SnapToken: "snap-token", SnapRedirectURL: "https://snap", MidtransTransactionID: "tx-1",
+			}, nil
+		},
+	}
+	app := setupOrderControllerTest(mockRepo)
+	req := httptest.NewRequest("GET", "/api/v1/tickets/lookup?code=SYM-1", nil)
+	resp, err := app.Test(req, -1)
+	if err != nil {
+		t.Fatalf("request gagal: %v", err)
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	for _, forbidden := range []string{"userEmail", "userId", "paymentAccount", "paymentAccountHolder", "snapToken", "snapRedirectUrl", "midtransTransactionId", "budi@example.com"} {
+		if strings.Contains(string(raw), forbidden) {
+			t.Fatalf("response publik membocorkan %q: %s", forbidden, string(raw))
+		}
+	}
+}
+
+func TestCheckInTicket_BypassOnlyAllowedInDevOrEnvFlag(t *testing.T) {
+	var receivedBypass bool
+	mockRepo := &repositories.MockOrderRepository{
+		CheckInTicketFunc: func(ctx context.Context, orderCode string, bypass bool) (*models.OrderRecord, error) {
+			receivedBypass = bypass
+			return &models.OrderRecord{OrderCode: orderCode, Status: "CHECKED_IN"}, nil
+		},
+	}
+	app := setupOrderControllerTest(mockRepo)
+	body := `{"code":"SYM-1","bypassOpenGate":true}`
+
+	t.Setenv("APP_ENV", "production")
+	t.Setenv("ALLOW_FUTURE_CHECKIN", "false")
+	req := httptest.NewRequest("POST", "/api/v1/admin/tickets/checkin", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	_, _ = app.Test(req, -1)
+	if receivedBypass {
+		t.Fatal("bypass harus diabaikan di production")
+	}
+
+	t.Setenv("APP_ENV", "development")
+	req2 := httptest.NewRequest("POST", "/api/v1/admin/tickets/checkin", strings.NewReader(body))
+	req2.Header.Set("Content-Type", "application/json")
+	_, _ = app.Test(req2, -1)
+	if !receivedBypass {
+		t.Fatal("bypass harus diteruskan di development")
+	}
 }

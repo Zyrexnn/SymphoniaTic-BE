@@ -310,3 +310,11 @@ func (c *AdminController) UploadImage(ctx *fiber.Ctx) error {
 		},
 	})
 }
+
+func (c *AdminController) GetAdminMe(ctx *fiber.Ctx) error {
+	return utils.ResponseOK(ctx, "Sesi admin valid", fiber.Map{
+		"id":    ctx.Locals("admin_id"),
+		"email": ctx.Locals("admin_email"),
+		"role":  ctx.Locals("admin_role"),
+	})
+}

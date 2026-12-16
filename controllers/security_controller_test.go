@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net"
+	"net/http"
 	"net/http/httptest"
 	"testing"
 
@@ -81,11 +83,26 @@ func TestBlockIP_RejectsInvalidAndSelfIP(t *testing.T) {
 		t.Fatalf("Ekspektasi 400 untuk IP invalid, dapat %d", respBad.StatusCode)
 	}
 
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("gagal membuka listener loopback: %v", err)
+	}
+	go func() {
+		_ = app.Listener(ln)
+	}()
+	t.Cleanup(func() {
+		_ = app.Shutdown()
+	})
+
 	selfBody, _ := json.Marshal(models.BlockIPRequest{IPAddress: "198.51.100.1", Reason: "self test"})
-	reqSelf := httptest.NewRequest("POST", "/api/v1/admin/security/blocked-ips", bytes.NewReader(selfBody))
+	reqSelf, _ := http.NewRequest("POST", "http://"+ln.Addr().String()+"/api/v1/admin/security/blocked-ips", bytes.NewReader(selfBody))
 	reqSelf.Header.Set("Content-Type", "application/json")
 	reqSelf.Header.Set("X-Test-Client-IP", "198.51.100.1")
-	respSelf, _ := app.Test(reqSelf)
+	respSelf, err := http.DefaultClient.Do(reqSelf)
+	if err != nil {
+		t.Fatalf("request self block gagal: %v", err)
+	}
+	_ = respSelf.Body.Close()
 	if respSelf.StatusCode != fiber.StatusBadRequest {
 		t.Fatalf("Ekspektasi 400 saat memblokir IP sendiri, dapat %d", respSelf.StatusCode)
 	}

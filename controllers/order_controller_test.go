@@ -1021,6 +1021,7 @@ func TestOrderController_CreateOrderSeatErrors(t *testing.T) {
 	})
 
 	t.Run("Meneruskan flag bypassOpenGate ke repository saat check-in", func(t *testing.T) {
+		t.Setenv("APP_ENV", "development")
 		var receivedBypass bool
 		mockRepo := &repositories.MockOrderRepository{
 			CheckInTicketFunc: func(ctx context.Context, orderCode string, bypassOpenGate bool) (*models.OrderRecord, error) {
@@ -1386,6 +1387,31 @@ func TestOrderController_CancelOrderAndTicketActions(t *testing.T) {
 			t.Fatalf("Ekspektasi 200 OK untuk RevertCheckIn, dapat %d", respOK.StatusCode)
 		}
 	})
+}
+
+func TestOrderController_CreateOrderRejectsInvalidBearerToken(t *testing.T) {
+	called := false
+	mockRepo := &repositories.MockOrderRepository{
+		CreateOrderFunc: func(ctx context.Context, req *models.CreateOrderRequest, userID string) (*models.OrderRecord, error) {
+			called = true
+			return &models.OrderRecord{OrderCode: "SYM-X"}, nil
+		},
+	}
+	app := setupOrderControllerTest(mockRepo)
+	body := `{"userName":"Budi","userEmail":"budi@example.com","ticketCategoryId":"cat-1","quantity":1,"paymentMethod":"BCA_VA"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/orders", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer token-tidak-valid")
+	resp, err := app.Test(req, -1)
+	if err != nil {
+		t.Fatalf("request gagal: %v", err)
+	}
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("ekspektasi 401 untuk token Bearer invalid, dapat %d", resp.StatusCode)
+	}
+	if called {
+		t.Fatal("CreateOrder repo tidak boleh dipanggil saat token Bearer invalid")
+	}
 }
 
 var _ = services.ErrMidtransNotConfigured
