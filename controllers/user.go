@@ -36,7 +36,10 @@ func GetUserOrders(ctx *fiber.Ctx) error {
 		       COALESCE(e.open_gate, ''), COALESCE(e.time, ''), COALESCE(e.address, ''),
 		       o.category_name, o.quantity, o.total_price, COALESCE(o.promo_code, ''), COALESCE(o.discount_amount, 0), o.user_name, o.user_email, o.qr_code, COALESCE(o.seat_numbers, ''),
 		       COALESCE(o.attendee_names, ''), COALESCE(o.checked_in_seats, ''), o.status,
-		       COALESCE(o.payment_method, 'SANDBOX_PAYMENT'), COALESCE(o.payment_account, ''), COALESCE(o.payment_account_holder, ''), o.created_at
+		       COALESCE(o.payment_method, 'SANDBOX_PAYMENT'), COALESCE(o.payment_account, ''), COALESCE(o.payment_account_holder, ''),
+		       COALESCE(o.snap_token, ''), COALESCE(o.snap_redirect_url, ''), COALESCE(o.midtrans_transaction_id, ''),
+		       COALESCE(o.midtrans_payment_type, ''), COALESCE(o.payment_status, ''), o.paid_at, o.payment_expired_at,
+		       o.created_at
 		FROM orders o
 		LEFT JOIN events e ON o.event_id = e.id
 		WHERE (o.user_id = $1 OR LOWER(o.user_email) = LOWER($2))
@@ -59,15 +62,27 @@ func GetUserOrders(ctx *fiber.Ctx) error {
 	userOrders := make([]models.OrderRecord, 0)
 	for orderRows.Next() {
 		var orderRecord models.OrderRecord
+		var paidAt, expiredAt sql.NullTime
 		rowScanErr := orderRows.Scan(
 			&orderRecord.ID, &orderRecord.OrderCode, &orderRecord.UserID, &orderRecord.EventID, &orderRecord.EventStatus, &orderRecord.EventTitle, &orderRecord.Artist, &orderRecord.Venue, &orderRecord.Date,
 			&orderRecord.OpenGate, &orderRecord.EventTime, &orderRecord.VenueAddress,
 			&orderRecord.CategoryName, &orderRecord.Quantity, &orderRecord.TotalPrice, &orderRecord.PromoCode, &orderRecord.DiscountAmount, &orderRecord.UserName, &orderRecord.UserEmail, &orderRecord.QRCode, &orderRecord.SeatNumbers,
 			&orderRecord.AttendeeNames, &orderRecord.CheckedInSeats, &orderRecord.Status,
-			&orderRecord.PaymentMethod, &orderRecord.PaymentAccount, &orderRecord.PaymentAccountHolder, &orderRecord.CreatedAt,
+			&orderRecord.PaymentMethod, &orderRecord.PaymentAccount, &orderRecord.PaymentAccountHolder,
+			&orderRecord.SnapToken, &orderRecord.SnapRedirectURL, &orderRecord.MidtransTransactionID,
+			&orderRecord.MidtransPaymentType, &orderRecord.PaymentStatus, &paidAt, &expiredAt,
+			&orderRecord.CreatedAt,
 		)
 		if rowScanErr != nil {
 			continue
+		}
+		if paidAt.Valid {
+			t := paidAt.Time
+			orderRecord.PaidAt = &t
+		}
+		if expiredAt.Valid {
+			t := expiredAt.Time
+			orderRecord.PaymentExpiredAt = &t
 		}
 		models.BuildOrderTickets(&orderRecord)
 		userOrders = append(userOrders, orderRecord)
@@ -97,12 +112,16 @@ func GetUserOrderByCode(ctx *fiber.Ctx) error {
 	}
 
 	var orderRecord models.OrderRecord
+	var paidAt, expiredAt sql.NullTime
 	err := database.DB.QueryRow(`
 		SELECT o.id, o.order_code, COALESCE(o.user_id, ''), o.event_id, COALESCE(e.status, 'SCHEDULED'), o.event_title, o.artist, o.venue, o.date,
 		       COALESCE(e.open_gate, ''), COALESCE(e.time, ''), COALESCE(e.address, ''),
 		       o.category_name, o.quantity, o.total_price, COALESCE(o.promo_code, ''), COALESCE(o.discount_amount, 0), o.user_name, o.user_email, o.qr_code, COALESCE(o.seat_numbers, ''),
 		       COALESCE(o.attendee_names, ''), COALESCE(o.checked_in_seats, ''), o.status,
-		       COALESCE(o.payment_method, 'SANDBOX_PAYMENT'), COALESCE(o.payment_account, ''), COALESCE(o.payment_account_holder, ''), o.created_at
+		       COALESCE(o.payment_method, 'SANDBOX_PAYMENT'), COALESCE(o.payment_account, ''), COALESCE(o.payment_account_holder, ''),
+		       COALESCE(o.snap_token, ''), COALESCE(o.snap_redirect_url, ''), COALESCE(o.midtrans_transaction_id, ''),
+		       COALESCE(o.midtrans_payment_type, ''), COALESCE(o.payment_status, ''), o.paid_at, o.payment_expired_at,
+		       o.created_at
 		FROM orders o
 		LEFT JOIN events e ON o.event_id = e.id
 		WHERE LOWER(o.order_code) = LOWER($1) AND (o.user_id = $2 OR LOWER(o.user_email) = LOWER($3))
@@ -111,7 +130,10 @@ func GetUserOrderByCode(ctx *fiber.Ctx) error {
 		&orderRecord.OpenGate, &orderRecord.EventTime, &orderRecord.VenueAddress,
 		&orderRecord.CategoryName, &orderRecord.Quantity, &orderRecord.TotalPrice, &orderRecord.PromoCode, &orderRecord.DiscountAmount, &orderRecord.UserName, &orderRecord.UserEmail, &orderRecord.QRCode, &orderRecord.SeatNumbers,
 		&orderRecord.AttendeeNames, &orderRecord.CheckedInSeats, &orderRecord.Status,
-		&orderRecord.PaymentMethod, &orderRecord.PaymentAccount, &orderRecord.PaymentAccountHolder, &orderRecord.CreatedAt,
+		&orderRecord.PaymentMethod, &orderRecord.PaymentAccount, &orderRecord.PaymentAccountHolder,
+		&orderRecord.SnapToken, &orderRecord.SnapRedirectURL, &orderRecord.MidtransTransactionID,
+		&orderRecord.MidtransPaymentType, &orderRecord.PaymentStatus, &paidAt, &expiredAt,
+		&orderRecord.CreatedAt,
 	)
 
 	if err != nil {
@@ -119,6 +141,14 @@ func GetUserOrderByCode(ctx *fiber.Ctx) error {
 			return utils.ResponseNotFound(ctx, "Pesanan tidak ditemukan atau bukan milik akun Anda.")
 		}
 		return utils.ResponseInternalError(ctx, "Gagal mengambil detail pesanan.", err)
+	}
+	if paidAt.Valid {
+		t := paidAt.Time
+		orderRecord.PaidAt = &t
+	}
+	if expiredAt.Valid {
+		t := expiredAt.Time
+		orderRecord.PaymentExpiredAt = &t
 	}
 
 	models.BuildOrderTickets(&orderRecord)

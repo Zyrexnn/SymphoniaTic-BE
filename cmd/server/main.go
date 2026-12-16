@@ -84,7 +84,9 @@ func setupRouterWithStaff(
 ) *fiber.App {
 	eventCtrl := controllers.NewEventController(eventRepo)
 	categoryCtrl := controllers.NewCategoryController(eventRepo)
-	orderCtrl := controllers.NewOrderController(orderRepo)
+	midtransSvc := services.NewMidtransServiceFromEnv()
+	orderCtrl := controllers.NewOrderControllerWithMidtrans(orderRepo, midtransSvc)
+	paymentCtrl := controllers.NewPaymentController(orderRepo, midtransSvc)
 	ticketCtrl := controllers.NewTicketController(orderRepo)
 	refundCtrl := controllers.NewRefundControllerWithOrderRepo(refundRepo, orderRepo)
 	adminCtrl := controllers.NewAdminControllerWithStaffRepo(orderRepo, staffRepo, &cfg.Auth)
@@ -147,12 +149,15 @@ func setupRouterWithStaff(
 	adminLoginRateLimiter := newRateLimiter(10, 1*time.Minute)
 	lookupRateLimiter := newRateLimiter(30, 1*time.Minute)
 	orderRateLimiter := newRateLimiter(15, 1*time.Minute)
+	webhookRateLimiter := newRateLimiter(60, 1*time.Minute)
 
 	// Public Endpoints
 	api.Get("/events", eventCtrl.GetEvents)
 	api.Get("/events/:id", eventCtrl.GetEventByID)
 	api.Get("/events/:id/seats", eventCtrl.GetEventSeats)
 	api.Post("/orders", orderRateLimiter, orderCtrl.CreateOrder)
+	api.Post("/orders/:orderCode/sync-payment", lookupRateLimiter, paymentCtrl.SyncOrderPaymentStatus)
+	api.Post("/payments/midtrans/notification", webhookRateLimiter, paymentCtrl.HandleMidtransNotification)
 	api.Get("/promos/active", lookupRateLimiter, promoCtrl.GetActivePromos)
 	api.Post("/promos/validate", lookupRateLimiter, promoCtrl.ValidatePromo)
 	api.Get("/tickets/lookup", lookupRateLimiter, ticketCtrl.LookupTicketByCode)
@@ -276,6 +281,8 @@ func main() {
 
 	controllers.InitDefaultControllers(database.DB, &cfg.Auth)
 
+	go startPendingOrderExpirySweeper(schedulerCtx, orderRepo, 1*time.Minute)
+
 	app := setupRouterWithStaff(cfg, eventRepo, orderRepo, refundRepo, promoRepo, staffRepo, secRepo)
 
 	serverShutdown := make(chan struct{})
@@ -301,4 +308,30 @@ func main() {
 	}
 	<-serverShutdown
 	log.Println("Server berhasil dihentikan dengan aman.")
+}
+
+func startPendingOrderExpirySweeper(ctx context.Context, orderRepo repositories.OrderRepository, interval time.Duration) {
+	if orderRepo == nil || interval <= 0 {
+		return
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			sweepCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			expiredCount, err := orderRepo.ExpireStalePendingOrders(sweepCtx, 1*time.Minute)
+			cancel()
+			if err != nil {
+				log.Printf("[MIDTRANS-SWEEPER] Gagal membersihkan pesanan kedaluwarsa: %v", err)
+				continue
+			}
+			if expiredCount > 0 {
+				log.Printf("[MIDTRANS-SWEEPER] Berhasil melepaskan %d pesanan PENDING_PAYMENT yang melewati batas waktu.", expiredCount)
+			}
+		}
+	}
 }

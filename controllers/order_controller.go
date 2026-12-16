@@ -3,6 +3,7 @@ package controllers
 import (
 	"errors"
 	"fmt"
+	"log"
 	"net/mail"
 	"strings"
 
@@ -14,11 +15,19 @@ import (
 )
 
 type OrderController struct {
-	repo repositories.OrderRepository
+	repo        repositories.OrderRepository
+	midtransSvc services.MidtransService
 }
 
 func NewOrderController(repo repositories.OrderRepository) *OrderController {
 	return &OrderController{repo: repo}
+}
+
+func NewOrderControllerWithMidtrans(repo repositories.OrderRepository, midtransSvc services.MidtransService) *OrderController {
+	return &OrderController{
+		repo:        repo,
+		midtransSvc: midtransSvc,
+	}
 }
 
 // CreateOrder godoc
@@ -131,9 +140,39 @@ func (c *OrderController) CreateOrder(ctx *fiber.Ctx) error {
 		return utils.ResponseInternalError(ctx, "Gagal membuat pesanan tiket", err)
 	}
 
-	services.SendETicketEmail(*orderRecord)
+	if orderRecord.TotalPrice > 0 && c.midtransSvc != nil && c.midtransSvc.IsConfigured() {
+		snapResult, snapErr := c.midtransSvc.CreateSnapTransaction(ctx.Context(), orderRecord)
+		if snapErr != nil {
+			log.Printf("[MIDTRANS-SNAP] Gagal membuat transaksi Snap untuk order=%s err=%v", orderRecord.OrderCode, snapErr)
+			if failErr := c.repo.FailPendingOrder(ctx.Context(), orderRecord.ID); failErr != nil {
+				log.Printf("[MIDTRANS-SNAP] Gagal menjalankan kompensasi inventori order=%s err=%v", orderRecord.OrderCode, failErr)
+			}
+			return ctx.Status(fiber.StatusBadGateway).JSON(models.APIResponse{
+				Success: false,
+				Message: "Gagal terhubung ke layanan pembayaran Midtrans. Kuota dan kursi telah dilepaskan, silakan coba kembali.",
+			})
+		}
 
-	return utils.ResponseCreated(ctx, "Pembayaran terverifikasi dan E-Ticket resmi telah terbit.", *orderRecord)
+		expiredAt := snapResult.ExpiredAt
+		if saveErr := c.repo.SaveOrderSnapData(ctx.Context(), orderRecord.ID, snapResult.Token, snapResult.RedirectURL, &expiredAt); saveErr != nil {
+			log.Printf("[MIDTRANS-SNAP] Gagal menyimpan token Snap order=%s err=%v", orderRecord.OrderCode, saveErr)
+			_ = c.repo.FailPendingOrder(ctx.Context(), orderRecord.ID)
+			return utils.ResponseInternalError(ctx, "Gagal menyimpan sesi pembayaran Midtrans", saveErr)
+		}
+
+		orderRecord.SnapToken = snapResult.Token
+		orderRecord.SnapRedirectURL = snapResult.RedirectURL
+		orderRecord.PaymentExpiredAt = &expiredAt
+
+		return utils.ResponseCreated(ctx, "Pesanan berhasil dibuat. Silakan selesaikan pembayaran melalui Midtrans.", *orderRecord)
+	}
+
+	if strings.EqualFold(orderRecord.Status, "ISSUED") {
+		services.SendETicketEmail(*orderRecord)
+		return utils.ResponseCreated(ctx, "Pembayaran terverifikasi dan E-Ticket resmi telah terbit.", *orderRecord)
+	}
+
+	return utils.ResponseCreated(ctx, "Pesanan berhasil dibuat dan menunggu pembayaran.", *orderRecord)
 }
 
 // GetAllOrders godoc
@@ -204,6 +243,9 @@ func (c *OrderController) UpdateOrderStatus(ctx *fiber.Ctx) error {
 				Success: false,
 				Message: "Pesanan tidak ditemukan",
 			})
+		}
+		if errors.Is(err, repositories.ErrInvalidOrderStatusTransition) {
+			return utils.ResponseBadRequest(ctx, err.Error())
 		}
 		return ctx.Status(fiber.StatusInternalServerError).JSON(models.APIResponse{
 			Success: false,
