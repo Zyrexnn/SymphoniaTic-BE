@@ -26,6 +26,7 @@ func setupRefundControllerTest(mockRefundRepo *repositories.MockRefundRepository
 	api.Post("/refunds/request-otp", ctrl.RequestRefundOTP)
 	api.Post("/refunds/submit", ctrl.SubmitRefund)
 	api.Post("/refunds/status", ctrl.GetRefundStatus)
+	api.Post("/refunds/:orderCode/withdraw", ctrl.WithdrawRefund)
 
 	admin := api.Group("/admin/refunds")
 	admin.Get("", ctrl.AdminGetAllRefunds)
@@ -33,6 +34,7 @@ func setupRefundControllerTest(mockRefundRepo *repositories.MockRefundRepository
 
 	userGroup := api.Group("/user", middleware.RequireUserAuth)
 	userGroup.Post("/orders/:orderCode/refund", ctrl.SubmitUserRefund)
+	userGroup.Post("/orders/:orderCode/refund/withdraw", ctrl.WithdrawRefund)
 
 	return app
 }
@@ -1265,6 +1267,50 @@ func TestRefundController_SmartRefundPaymentMethod(t *testing.T) {
 		resp, _ := app.Test(req, -1)
 		if resp.StatusCode != http.StatusUnauthorized {
 			t.Fatalf("Ekspektasi 401 Unauthorized untuk email tidak cocok, dapat %d", resp.StatusCode)
+		}
+	})
+}
+
+func TestRefundController_WithdrawRefund(t *testing.T) {
+	t.Setenv("JWT_SECRET", "symphoniatic-test-jwt-secret-key-min-32")
+	userToken, err := utils.GenerateUserToken("usr-ref-1", "member@example.com", "USER")
+	if err != nil {
+		t.Fatalf("Gagal membuat token user: %v", err)
+	}
+
+	t.Run("WithdrawRefund sukses (200) mengembalikan status WITHDRAWN", func(t *testing.T) {
+		mockRefundRepo := &repositories.MockRefundRepository{
+			WithdrawRefundFunc: func(ctx context.Context, orderCode, userID, guestEmail string) (*models.RefundRequestRecord, error) {
+				return &models.RefundRequestRecord{
+					ID:        "rf-w1",
+					OrderCode: orderCode,
+					Status:    "WITHDRAWN",
+				}, nil
+			},
+		}
+		app := setupRefundControllerTest(mockRefundRepo, &repositories.MockOrderRepository{})
+
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/user/orders/SYM-RF01/refund/withdraw", nil)
+		req.Header.Set("Authorization", "Bearer "+userToken)
+		resp, _ := app.Test(req, -1)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("Ekspektasi 200 OK, dapat %d", resp.StatusCode)
+		}
+	})
+
+	t.Run("WithdrawRefund ditolak (400) jika refund sudah diproses admin", func(t *testing.T) {
+		mockRefundRepo := &repositories.MockRefundRepository{
+			WithdrawRefundFunc: func(ctx context.Context, orderCode, userID, guestEmail string) (*models.RefundRequestRecord, error) {
+				return nil, repositories.ErrRefundCannotBeWithdrawn
+			},
+		}
+		app := setupRefundControllerTest(mockRefundRepo, &repositories.MockOrderRepository{})
+
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/refunds/SYM-RF02/withdraw", bytes.NewBufferString(`{"email":"member@example.com"}`))
+		req.Header.Set("Content-Type", "application/json")
+		resp, _ := app.Test(req, -1)
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("Ekspektasi 400 Bad Request, dapat %d", resp.StatusCode)
 		}
 	})
 }

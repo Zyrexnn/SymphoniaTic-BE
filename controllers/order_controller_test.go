@@ -12,8 +12,10 @@ import (
 	"time"
 
 	"github.com/Zyrexnn/SymphoniaTic-be/controllers"
+	"github.com/Zyrexnn/SymphoniaTic-be/middleware"
 	"github.com/Zyrexnn/SymphoniaTic-be/models"
 	"github.com/Zyrexnn/SymphoniaTic-be/repositories"
+	"github.com/Zyrexnn/SymphoniaTic-be/services"
 	"github.com/Zyrexnn/SymphoniaTic-be/utils"
 	"github.com/gofiber/fiber/v2"
 )
@@ -25,11 +27,18 @@ func setupOrderControllerTest(mockRepo *repositories.MockOrderRepository) *fiber
 
 	api := app.Group("/api/v1")
 	api.Post("/orders", orderCtrl.CreateOrder)
+	api.Post("/orders/:orderCode/cancel", orderCtrl.CancelOrder)
 	api.Get("/admin/orders", orderCtrl.GetAllOrders)
 	api.Patch("/admin/orders/:id/status", orderCtrl.UpdateOrderStatus)
 	api.Get("/tickets/lookup", ticketCtrl.LookupTicketByCode)
 	api.Post("/admin/tickets/checkin", ticketCtrl.CheckInTicket)
+	api.Post("/admin/tickets/undo-checkin", ticketCtrl.RevertCheckIn)
 	api.Get("/admin/tickets/attendance-summary", ticketCtrl.GetAttendanceSummary)
+
+	userGroup := api.Group("/user", middleware.RequireUserAuth)
+	userGroup.Post("/orders/:orderCode/cancel", orderCtrl.CancelOrder)
+	userGroup.Post("/orders/:orderCode/resend-eticket", orderCtrl.ResendETicket)
+	userGroup.Patch("/orders/:orderCode/attendees", orderCtrl.UpdateAttendeeNames)
 
 	return app
 }
@@ -1251,3 +1260,132 @@ func TestOrderController_GuestTicketLimitsAndPromo(t *testing.T) {
 		}
 	})
 }
+
+func TestOrderController_CancelOrderAndTicketActions(t *testing.T) {
+	t.Setenv("JWT_SECRET", "symphoniatic-test-jwt-secret-key-min-32")
+	userToken, err := utils.GenerateUserToken("usr-cancel-1", "member@example.com", "USER")
+	if err != nil {
+		t.Fatalf("Gagal membuat token user: %v", err)
+	}
+
+	t.Run("CancelOrder sukses (200) untuk guest dengan email cocok dan memanggil Midtrans Cancel", func(t *testing.T) {
+		var cancelledMidtransCode string
+		mockMidtrans := &mockMidtransService{
+			configured: true,
+			cancelTxFunc: func(ctx context.Context, orderCode string) error {
+				cancelledMidtransCode = orderCode
+				return nil
+			},
+		}
+		mockRepo := &repositories.MockOrderRepository{
+			CancelPendingOrderFunc: func(ctx context.Context, orderCode, userID, guestEmail string) (*models.OrderRecord, error) {
+				if orderCode == "SYM-PEND01" && strings.EqualFold(guestEmail, "tamu@example.com") {
+					return &models.OrderRecord{
+						ID:        "ord-pend-1",
+						OrderCode: "SYM-PEND01",
+						Status:    "CANCELLED",
+					}, nil
+				}
+				return nil, repositories.ErrOrderNotOwned
+			},
+		}
+
+		app := fiber.New()
+		orderCtrl := controllers.NewOrderControllerWithMidtrans(mockRepo, mockMidtrans)
+		app.Post("/api/v1/orders/:orderCode/cancel", orderCtrl.CancelOrder)
+
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/orders/SYM-PEND01/cancel", bytes.NewBufferString(`{"email":"tamu@example.com"}`))
+		req.Header.Set("Content-Type", "application/json")
+		resp, _ := app.Test(req, -1)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("Ekspektasi 200 OK, dapat %d", resp.StatusCode)
+		}
+		if cancelledMidtransCode != "SYM-PEND01" {
+			t.Fatalf("Midtrans CancelTransaction tidak dipanggil untuk SYM-PEND01, dapat %q", cancelledMidtransCode)
+		}
+	})
+
+	t.Run("CancelOrder ditolak (403) jika email tidak cocok", func(t *testing.T) {
+		mockRepo := &repositories.MockOrderRepository{
+			CancelPendingOrderFunc: func(ctx context.Context, orderCode, userID, guestEmail string) (*models.OrderRecord, error) {
+				return nil, repositories.ErrOrderNotOwned
+			},
+		}
+		app := setupOrderControllerTest(mockRepo)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/orders/SYM-PEND01/cancel", bytes.NewBufferString(`{"email":"salah@example.com"}`))
+		req.Header.Set("Content-Type", "application/json")
+		resp, _ := app.Test(req, -1)
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("Ekspektasi 403 Forbidden, dapat %d", resp.StatusCode)
+		}
+	})
+
+	t.Run("CancelOrder ditolak (400) jika order sudah lunas", func(t *testing.T) {
+		mockRepo := &repositories.MockOrderRepository{
+			CancelPendingOrderFunc: func(ctx context.Context, orderCode, userID, guestEmail string) (*models.OrderRecord, error) {
+				return nil, repositories.ErrOrderCannotBeCancelled
+			},
+		}
+		app := setupOrderControllerTest(mockRepo)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/user/orders/SYM-PAID01/cancel", nil)
+		req.Header.Set("Authorization", "Bearer "+userToken)
+		resp, _ := app.Test(req, -1)
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("Ekspektasi 400 Bad Request, dapat %d", resp.StatusCode)
+		}
+	})
+
+	t.Run("ResendETicket menolak order PENDING_PAYMENT (400) dan sukses untuk ISSUED (200)", func(t *testing.T) {
+		mockRepo := &repositories.MockOrderRepository{
+			GetUserOrderByCodeFunc: func(ctx context.Context, code, userID, userEmail string) (*models.OrderRecord, error) {
+				if code == "SYM-PEND01" {
+					return &models.OrderRecord{OrderCode: code, Status: "PENDING_PAYMENT", UserEmail: "member@example.com"}, nil
+				}
+				return &models.OrderRecord{OrderCode: code, Status: "ISSUED", UserEmail: "member@example.com"}, nil
+			},
+		}
+		app := setupOrderControllerTest(mockRepo)
+
+		reqPending := httptest.NewRequest(http.MethodPost, "/api/v1/user/orders/SYM-PEND01/resend-eticket", nil)
+		reqPending.Header.Set("Authorization", "Bearer "+userToken)
+		respPending, _ := app.Test(reqPending, -1)
+		if respPending.StatusCode != http.StatusBadRequest {
+			t.Fatalf("Ekspektasi 400 untuk order pending, dapat %d", respPending.StatusCode)
+		}
+
+		reqIssued := httptest.NewRequest(http.MethodPost, "/api/v1/user/orders/SYM-ISSUED01/resend-eticket", nil)
+		reqIssued.Header.Set("Authorization", "Bearer "+userToken)
+		respIssued, _ := app.Test(reqIssued, -1)
+		if respIssued.StatusCode != http.StatusOK {
+			t.Fatalf("Ekspektasi 200 OK untuk order ISSUED, dapat %d", respIssued.StatusCode)
+		}
+	})
+
+	t.Run("RevertCheckIn mengembalikan status CHECKED_IN ke ISSUED (200) dan menolak tiket belum check-in (400)", func(t *testing.T) {
+		mockRepo := &repositories.MockOrderRepository{
+			RevertCheckInFunc: func(ctx context.Context, orderCode string) (*models.OrderRecord, error) {
+				if orderCode == "SYM-NOT-CHK" {
+					return nil, repositories.ErrTicketNotCheckedIn
+				}
+				return &models.OrderRecord{OrderCode: orderCode, Status: "ISSUED"}, nil
+			},
+		}
+		app := setupOrderControllerTest(mockRepo)
+
+		reqFail := httptest.NewRequest(http.MethodPost, "/api/v1/admin/tickets/undo-checkin", bytes.NewBufferString(`{"code":"SYM-NOT-CHK"}`))
+		reqFail.Header.Set("Content-Type", "application/json")
+		respFail, _ := app.Test(reqFail, -1)
+		if respFail.StatusCode != http.StatusBadRequest {
+			t.Fatalf("Ekspektasi 400 untuk tiket belum check-in, dapat %d", respFail.StatusCode)
+		}
+
+		reqOK := httptest.NewRequest(http.MethodPost, "/api/v1/admin/tickets/undo-checkin", bytes.NewBufferString(`{"code":"SYM-CHK01"}`))
+		reqOK.Header.Set("Content-Type", "application/json")
+		respOK, _ := app.Test(reqOK, -1)
+		if respOK.StatusCode != http.StatusOK {
+			t.Fatalf("Ekspektasi 200 OK untuk RevertCheckIn, dapat %d", respOK.StatusCode)
+		}
+	})
+}
+
+var _ = services.ErrMidtransNotConfigured
