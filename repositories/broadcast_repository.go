@@ -182,7 +182,7 @@ func (r *broadcastRepository) ResolveRecipientsFiltered(ctx context.Context, sco
 
 	optOutClause := ""
 	if excludePromoOptOut {
-		optOutClause = " AND COALESCE(u.email_promo_opt_out, FALSE) = FALSE "
+		optOutClause = " AND COALESCE(u.email_promo_opt_out, FALSE) = FALSE AND COALESCE(eu.opted_out, FALSE) = FALSE "
 	}
 
 	switch strings.ToUpper(strings.TrimSpace(scope)) {
@@ -192,8 +192,9 @@ func (r *broadcastRepository) ResolveRecipientsFiltered(ctx context.Context, sco
 			       COALESCE(NULLIF(TRIM(u.name), ''), 'Penikmat Musik'),
 			       LOWER(TRIM(u.email)),
 			       '',
-			       COALESCE(u.unsubscribe_token, '')
+			       COALESCE(NULLIF(u.unsubscribe_token, ''), COALESCE(eu.token, ''))
 			FROM users u
+			LEFT JOIN email_unsubscribes eu ON LOWER(eu.email) = LOWER(TRIM(u.email))
 			WHERE TRIM(u.email) <> '' %s
 			ORDER BY LOWER(TRIM(u.email)), u.created_at DESC
 		`, optOutClause)
@@ -203,9 +204,10 @@ func (r *broadcastRepository) ResolveRecipientsFiltered(ctx context.Context, sco
 			       COALESCE(NULLIF(TRIM(o.user_name), ''), 'Pemegang Tiket'),
 			       LOWER(TRIM(o.user_email)),
 			       o.order_code,
-			       COALESCE(u.unsubscribe_token, '')
+			       COALESCE(NULLIF(u.unsubscribe_token, ''), COALESCE(eu.token, ''))
 			FROM orders o
 			LEFT JOIN users u ON LOWER(TRIM(u.email)) = LOWER(TRIM(o.user_email))
+			LEFT JOIN email_unsubscribes eu ON LOWER(eu.email) = LOWER(TRIM(o.user_email))
 			WHERE o.event_id = $1
 			  AND UPPER(o.status) IN ('ISSUED', 'VERIFIED', 'REMINDED')
 			  AND TRIM(o.user_email) <> '' %s
@@ -218,10 +220,11 @@ func (r *broadcastRepository) ResolveRecipientsFiltered(ctx context.Context, sco
 			       COALESCE(NULLIF(TRIM(o.user_name), ''), 'Pemegang Tiket'),
 			       LOWER(TRIM(o.user_email)),
 			       o.order_code,
-			       COALESCE(u.unsubscribe_token, '')
+			       COALESCE(NULLIF(u.unsubscribe_token, ''), COALESCE(eu.token, ''))
 			FROM orders o
 			JOIN ticket_categories tc ON tc.event_id = o.event_id AND LOWER(TRIM(tc.name)) = LOWER(TRIM(o.category_name))
 			LEFT JOIN users u ON LOWER(TRIM(u.email)) = LOWER(TRIM(o.user_email))
+			LEFT JOIN email_unsubscribes eu ON LOWER(eu.email) = LOWER(TRIM(o.user_email))
 			WHERE o.event_id = $1
 			  AND tc.id = $2
 			  AND UPPER(o.status) IN ('ISSUED', 'VERIFIED', 'REMINDED')
@@ -237,23 +240,25 @@ func (r *broadcastRepository) ResolveRecipientsFiltered(ctx context.Context, sco
 		query = fmt.Sprintf(`
 			SELECT DISTINCT ON (email_key) name, email_key, order_code, unsub_token
 			FROM (
-				SELECT COALESCE(NULLIF(TRIM(name), ''), 'Penikmat Musik') AS name,
-				       LOWER(TRIM(email)) AS email_key,
+				SELECT COALESCE(NULLIF(TRIM(u.name), ''), 'Penikmat Musik') AS name,
+				       LOWER(TRIM(u.email)) AS email_key,
 				       '' AS order_code,
-				       COALESCE(unsubscribe_token, '') AS unsub_token,
-				       COALESCE(email_promo_opt_out, FALSE) AS is_opted_out,
-				       created_at
-				FROM users
-				WHERE TRIM(email) <> ''
+				       COALESCE(NULLIF(u.unsubscribe_token, ''), COALESCE(eu.token, '')) AS unsub_token,
+				       (COALESCE(u.email_promo_opt_out, FALSE) OR COALESCE(eu.opted_out, FALSE)) AS is_opted_out,
+				       u.created_at
+				FROM users u
+				LEFT JOIN email_unsubscribes eu ON LOWER(eu.email) = LOWER(TRIM(u.email))
+				WHERE TRIM(u.email) <> ''
 				UNION ALL
 				SELECT COALESCE(NULLIF(TRIM(o.user_name), ''), 'Pemegang Tiket') AS name,
 				       LOWER(TRIM(o.user_email)) AS email_key,
 				       o.order_code,
-				       COALESCE(u.unsubscribe_token, '') AS unsub_token,
-				       COALESCE(u.email_promo_opt_out, FALSE) AS is_opted_out,
+				       COALESCE(NULLIF(u.unsubscribe_token, ''), COALESCE(eu.token, '')) AS unsub_token,
+				       (COALESCE(u.email_promo_opt_out, FALSE) OR COALESCE(eu.opted_out, FALSE)) AS is_opted_out,
 				       o.created_at
 				FROM orders o
 				LEFT JOIN users u ON LOWER(TRIM(u.email)) = LOWER(TRIM(o.user_email))
+				LEFT JOIN email_unsubscribes eu ON LOWER(eu.email) = LOWER(TRIM(o.user_email))
 				WHERE TRIM(o.user_email) <> ''
 			) combined
 			%s
@@ -278,7 +283,17 @@ func (r *broadcastRepository) ResolveRecipientsFiltered(ctx context.Context, sco
 		if strings.TrimSpace(rec.UnsubscribeToken) == "" {
 			newTok := uuid.NewString()
 			_, _ = r.db.ExecContext(ctx, "UPDATE users SET unsubscribe_token = $1 WHERE LOWER(TRIM(email)) = LOWER($2) AND COALESCE(unsubscribe_token, '') = ''", newTok, rec.Email)
-			rec.UnsubscribeToken = newTok
+			var persistedTok string
+			if err := r.db.QueryRowContext(ctx, `
+				INSERT INTO email_unsubscribes (email, token, opted_out, updated_at)
+				VALUES (LOWER(TRIM($1)), $2, FALSE, NOW())
+				ON CONFLICT (email) DO UPDATE SET token = COALESCE(NULLIF(email_unsubscribes.token, ''), EXCLUDED.token), updated_at = NOW()
+				RETURNING token
+			`, rec.Email, newTok).Scan(&persistedTok); err == nil && strings.TrimSpace(persistedTok) != "" {
+				rec.UnsubscribeToken = persistedTok
+			} else {
+				rec.UnsubscribeToken = newTok
+			}
 		}
 		recipients = append(recipients, rec)
 	}
@@ -346,9 +361,10 @@ func (r *broadcastRepository) GetBroadcastRecipients(ctx context.Context, broadc
 
 func (r *broadcastRepository) GetFailedRecipients(ctx context.Context, broadcastID string) ([]models.BroadcastRecipient, error) {
 	rows, err := r.db.QueryContext(ctx, `
-		SELECT r.recipient_name, r.recipient_email, COALESCE(r.order_code, ''), COALESCE(u.unsubscribe_token, '')
+		SELECT r.recipient_name, r.recipient_email, COALESCE(r.order_code, ''), COALESCE(NULLIF(u.unsubscribe_token, ''), COALESCE(eu.token, ''))
 		FROM email_broadcast_recipients r
 		LEFT JOIN users u ON LOWER(TRIM(u.email)) = LOWER(TRIM(r.recipient_email))
+		LEFT JOIN email_unsubscribes eu ON LOWER(eu.email) = LOWER(TRIM(r.recipient_email))
 		WHERE r.broadcast_id = $1 AND r.status = 'FAILED'
 	`, broadcastID)
 	if err != nil {
@@ -381,8 +397,30 @@ func (r *broadcastRepository) UnsubscribeByToken(ctx context.Context, token stri
 	if err != nil {
 		return fmt.Errorf("gagal memproses berhenti berlangganan promo: %w", err)
 	}
-	affected, _ := res.RowsAffected()
-	if affected == 0 {
+	userAffected, _ := res.RowsAffected()
+
+	if _, err := r.db.ExecContext(ctx, `
+		INSERT INTO email_unsubscribes (email, token, opted_out, updated_at)
+		SELECT LOWER(TRIM(email)), $1, TRUE, NOW()
+		FROM users
+		WHERE unsubscribe_token = $1
+		ON CONFLICT (email) DO UPDATE SET opted_out = TRUE, token = EXCLUDED.token, updated_at = NOW()
+	`, cleanToken); err != nil {
+		return fmt.Errorf("gagal menyinkronkan opt-out promo pengguna: %w", err)
+	}
+
+	guestRes, err := r.db.ExecContext(ctx, `
+		UPDATE email_unsubscribes
+		SET opted_out = TRUE,
+		    updated_at = NOW()
+		WHERE token = $1
+	`, cleanToken)
+	if err != nil {
+		return fmt.Errorf("gagal memproses berhenti berlangganan promo tamu: %w", err)
+	}
+	guestAffected, _ := guestRes.RowsAffected()
+
+	if userAffected == 0 && guestAffected == 0 {
 		return ErrNotFound
 	}
 	return nil
