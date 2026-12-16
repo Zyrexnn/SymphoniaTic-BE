@@ -7,6 +7,7 @@ import (
 	"html/template"
 	"log"
 	"net/smtp"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -34,6 +35,26 @@ var (
 	isClosed    bool
 	emailSender smtpSenderFunc = smtp.SendMail
 )
+
+// BuildFrontendURL menggabungkan path relatif dengan FRONTEND_BASE_URL agar tautan di email dapat diklik langsung.
+func BuildFrontendURL(path string) string {
+	trimmedPath := strings.TrimSpace(path)
+	if strings.HasPrefix(trimmedPath, "http://") || strings.HasPrefix(trimmedPath, "https://") {
+		return trimmedPath
+	}
+	baseURL := strings.TrimSpace(os.Getenv("FRONTEND_BASE_URL"))
+	if baseURL == "" {
+		baseURL = "http://localhost:4321"
+	}
+	baseURL = strings.TrimRight(baseURL, "/")
+	if trimmedPath == "" {
+		return baseURL
+	}
+	if !strings.HasPrefix(trimmedPath, "/") {
+		trimmedPath = "/" + trimmedPath
+	}
+	return baseURL + trimmedPath
+}
 
 // InitMailerWorkerPool menginisialisasi bounded pool goroutine untuk pengiriman email
 func InitMailerWorkerPool(cfg *config.SMTPConfig, workerCount, queueSize int) {
@@ -435,19 +456,23 @@ func RenderDynamicBroadcastHTML(req models.CreateBroadcastRequest, eventTitle st
 	}
 
 	ctaHTML := ""
-	if label, url := strings.TrimSpace(req.CTALabel), strings.TrimSpace(req.CTAURL); label != "" && url != "" {
-		if strings.HasPrefix(url, "http://") || strings.HasPrefix(url, "https://") || strings.HasPrefix(url, "/") {
+	if label, rawURL := strings.TrimSpace(req.CTALabel), strings.TrimSpace(req.CTAURL); label != "" && rawURL != "" {
+		resolvedURL := rawURL
+		if strings.HasPrefix(resolvedURL, "/") {
+			resolvedURL = BuildFrontendURL(resolvedURL)
+		}
+		if strings.HasPrefix(resolvedURL, "http://") || strings.HasPrefix(resolvedURL, "https://") {
 			ctaHTML = fmt.Sprintf(`
 			<div style="margin-top:28px;">
 				<a href="%s" style="display:inline-block;background-color:#141413;color:#D4FF2A;text-decoration:none;font-weight:700;font-size:13px;letter-spacing:1px;text-transform:uppercase;padding:14px 24px;border:1px solid #141413;">%s</a>
-			</div>`, html.EscapeString(url), html.EscapeString(label))
+			</div>`, html.EscapeString(resolvedURL), html.EscapeString(label))
 		}
 	}
 
 	unsubscribeHTML := ""
 	if strings.EqualFold(strings.TrimSpace(req.Category), "PROMO") && strings.TrimSpace(recipient.UnsubscribeToken) != "" {
-		unsubHref := "/unsubscribe?token=" + html.EscapeString(strings.TrimSpace(recipient.UnsubscribeToken))
-		unsubscribeHTML = fmt.Sprintf(`<div style="margin-top:8px;"><a href="%s" style="color:#52514D;text-decoration:underline;">Berhenti berlangganan email promo</a></div>`, unsubHref)
+		unsubHref := BuildFrontendURL("/unsubscribe?token=" + url.QueryEscape(strings.TrimSpace(recipient.UnsubscribeToken)))
+		unsubscribeHTML = fmt.Sprintf(`<div style="margin-top:8px;"><a href="%s" style="color:#52514D;text-decoration:underline;">Berhenti berlangganan email promo</a></div>`, html.EscapeString(unsubHref))
 	}
 
 	htmlBody := fmt.Sprintf(`<!DOCTYPE html>

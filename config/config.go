@@ -8,7 +8,8 @@ import (
 )
 
 type ServerConfig struct {
-	Port string
+	Port            string
+	FrontendBaseURL string
 }
 
 type DatabaseConfig struct {
@@ -66,7 +67,8 @@ func LoadConfig(filenames ...string) (*Config, error) {
 
 	cfg := &Config{
 		Server: ServerConfig{
-			Port: getEnv("PORT", "8082"),
+			Port:            getEnv("PORT", "8082"),
+			FrontendBaseURL: getEnv("FRONTEND_BASE_URL", "http://localhost:4321"),
 		},
 		Database: DatabaseConfig{
 			Host:     getEnv("DB_HOST", "localhost"),

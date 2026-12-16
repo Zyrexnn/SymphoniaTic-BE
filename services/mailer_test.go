@@ -538,3 +538,36 @@ func TestEmailTemplates_AlignedWithDesignSystem(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildFrontendURL_AndAbsoluteBroadcastLinks(t *testing.T) {
+	t.Setenv("FRONTEND_BASE_URL", "https://staging.symphoniatic.id/")
+
+	if got := BuildFrontendURL("/refund"); got != "https://staging.symphoniatic.id/refund" {
+		t.Fatalf("BuildFrontendURL(/refund) tidak sesuai: %s", got)
+	}
+	if got := BuildFrontendURL("https://example.com/custom"); got != "https://example.com/custom" {
+		t.Fatalf("BuildFrontendURL harus mempertahankan URL absolut: %s", got)
+	}
+
+	req := models.CreateBroadcastRequest{
+		Category: "PROMO",
+		Subject:  "Promo Staging",
+		Headline: "Diskon Khusus",
+		BodyText: "Halo {{name}}",
+		CTALabel: "Ajukan Refund",
+		CTAURL:   "/refund",
+	}
+	recipient := models.BroadcastRecipient{
+		Name:             "Andi",
+		Email:            "andi@example.com",
+		UnsubscribeToken: "tok-abc-123",
+	}
+
+	_, htmlBody := RenderDynamicBroadcastHTML(req, "Simfoni Malam", recipient)
+	if !strings.Contains(htmlBody, "https://staging.symphoniatic.id/refund") {
+		t.Fatalf("CTA relative URL tidak dikonversi ke URL absolut frontend")
+	}
+	if !strings.Contains(htmlBody, "https://staging.symphoniatic.id/unsubscribe?token=tok-abc-123") {
+		t.Fatalf("Unsubscribe link tidak dikonversi ke URL absolut frontend")
+	}
+}
