@@ -1,669 +1,231 @@
 # SymphoniaTic Backend REST API
 
-Official REST API documentation for the SymphoniaTic classical concert ticketing platform. Covers all public, user authentication, customer account, checkout, public refund, and admin management endpoints, including JSON schemas, OTP security rules, transactional row-locking mechanisms, and local Mailpit email inspection.
+![Go Version](https://img.shields.io/badge/Go-1.25+-00ADD8?style=flat-square&logo=go&logoColor=white)
+![Fiber](https://img.shields.io/badge/Fiber-v2-00ACD7?style=flat-square)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?style=flat-square&logo=postgresql&logoColor=white)
+![Midtrans](https://img.shields.io/badge/Payment-Midtrans%20Snap%20%26%20Core-002D72?style=flat-square)
+![CI](https://img.shields.io/badge/CI-GitHub%20Actions-2088FF?style=flat-square&logo=githubactions&logoColor=white)
+
+Backend REST API resmi untuk **SymphoniaTic**, platform reservasi tiket konser musik klasik, orkestra simfoni, balet, dan resital. Dibangun menggunakan **Go + Fiber v2** dengan **PostgreSQL 16 (native `database/sql`)**, integrasi **Midtrans Snap & Core API**, sistem **RBAC 3-level** (`SUPER_ADMIN`, `ADMIN`, `PETUGAS`), penguncian baris transaksi (`SELECT ... FOR UPDATE`), serta worker pool email transaksional asinkron.
 
 ---
 
-## Server Summary & Local Setup
+## Daftar Isi
 
-| Environment | URL / Address | Notes |
+- [Ringkasan Layanan & Port](#ringkasan-layanan--port)
+- [Arsitektur & Pola Desain](#arsitektur--pola-desain)
+- [Memulai di Lingkungan Lokal](#memulai-di-lingkungan-lokal)
+- [Variabel Lingkungan (`.env`)](#variabel-lingkungan-env)
+- [Alur Siklus Hidup Pesanan & Pembayaran](#alur-siklus-hidup-pesanan--pembayaran)
+- [Referensi Endpoint API (`/api/v1`)](#referensi-endpoint-api-apiv1)
+- [Keamanan, Rate Limiting & RBAC](#keamanan-rate-limiting--rbac)
+- [Skema Database PostgreSQL](#skema-database-postgresql)
+- [Pengujian & Pipeline CI/CD](#pengujian--pipeline-cicd)
+
+---
+
+## Ringkasan Layanan & Port
+
+| Layanan | Teknologi / Alamat | Keterangan |
 | :--- | :--- | :--- |
-| **API Base URL** | `http://localhost:8082/api/v1` | Primary prefix for all REST endpoints |
-| **Server Engine** | Go + Fiber v2 | Native web framework |
-| **Database** | PostgreSQL 16 | Default port: `5432` |
-| **Mailpit Dashboard** | `http://localhost:8025` | Webmail UI to inspect OTP, e-tickets, and notifications |
-| **Mailpit SMTP** | `localhost:1025` | Local SMTP port for automated transactional email delivery |
-| **Auth Header (User)** | `Authorization: Bearer <user_jwt_token>` | Required header for customer account and profile routes |
-| **Auth Header (Admin)** | `Authorization: Bearer <admin_token>` | Admin session token for management routes |
+| **REST API Server** | `http://localhost:8082/api/v1` | Prefix seluruh endpoint REST API |
+| **Swagger / OpenAPI** | `http://localhost:8082/swagger/` | Dokumentasi interaktif OpenAPI |
+| **Database** | PostgreSQL 16 (`localhost:5432`) | Native `database/sql` + `lib/pq` (tanpa ORM) |
+| **Mailpit Webmail** | `http://localhost:8025` | Inspeksi OTP, E-Ticket, pengingat, & broadcast |
+| **Mailpit SMTP** | `localhost:1025` | Relay SMTP lokal untuk pengembangan & staging |
+| **Static Uploads** | `http://localhost:8082/uploads` | Aset poster konser yang diunggah admin |
 
 ---
 
-## Getting Started with Backend & Mailpit
+## Arsitektur & Pola Desain
 
-### 1. Environment Variables Configuration (`.env`)
-Create a `.env` file in the `be/` folder with the following configuration:
-```env
-PORT=8082
-DB_HOST=localhost
-DB_PORT=5432
-DB_USER=symphoniatic
-DB_PASSWORD=symphoniatic_secret
-DB_NAME=symphoniatic_db
-DB_SSLMODE=disable
-CORS_ORIGIN=http://localhost:4321,http://localhost:3000
-API_BASE_URL=http://localhost:8082
-JWT_SECRET=symphoniatic-super-secret-jwt-key-2026
-
-# Mailpit SMTP Configuration
-SMTP_HOST=localhost
-SMTP_PORT=1025
-SMTP_SENDER_EMAIL=noreply@symphoniatic.com
-SMTP_SENDER_NAME=SymphoniaTic E-Ticket System
-
-# Admin and Gate Officer Credentials
-ADMIN_USERNAME=admin
-ADMIN_PASSWORD=123
-PETUGAS_USERNAME=petugas
-PETUGAS_PASSWORD=123
-```
-
-### 2. Run PostgreSQL & Mailpit via Docker
-```bash
-# Start background database and mailpit services from repo root
-docker compose up -d db mailpit
-```
-
-### 3. Database Schema and Seed Data
-The database schema and initial concert catalog are initialized automatically on boot by `database.initSchema()`. For manual execution or raw database inspection:
-```bash
-psql -h localhost -U symphoniatic -d symphoniatic_db -f setup.sql
-```
-
-### 4. Run Go Backend Server
-```bash
-cd be
-go run ./cmd/server
-```
-API server is active at `http://localhost:8082`. Swagger docs are available at `http://localhost:8082/swagger/index.html`.
-
----
-
-## Multi-Platform Development & Build Scripts
-
-SymphoniaTic Backend mendukung pengembangan lintas platform (Linux, macOS, dan Windows). Tersedia otomatisasi build script untuk mempermudah eksekusi pengujian, kompilasi binary, dan pembersihan direktori.
-
-### Linux & macOS (`Makefile`)
-Gunakan utilitas `make` untuk menjalankan target yang telah dikonfigurasi:
-```bash
-# Menjalankan unit test
-make test
-
-# Menjalankan unit test dengan race detector aktif
-make test-race
-
-# Kompilasi binary server ke direktori bin/server
-make build
-
-# Menjalankan server development secara langsung
-make run
-
-# Merapikan dan memverifikasi dependensi modul Go
-make tidy
-
-# Membersihkan file build dan folder bin/
-make clean
-```
-
-### Windows (`build.ps1` PowerShell)
-Pengembang Windows dapat menggunakan skrip PowerShell yang setara:
-```powershell
-# Menjalankan unit test
-.\build.ps1 test
-
-# Menjalankan unit test dengan race detector
-.\build.ps1 test-race
-
-# Kompilasi binary server ke bin\server.exe
-.\build.ps1 build
-
-# Menjalankan server development
-.\build.ps1 run
-
-# Merapikan dependensi modul Go
-.\build.ps1 tidy
-
-# Membersihkan folder bin
-.\build.ps1 clean
-```
-
-### Perintah Langsung Go CLI
-Bagi pengembang yang tidak menggunakan `make` atau PowerShell:
-```bash
-# Menjalankan unit test
-go test -short -v ./...
-
-# Kompilasi lintas platform
-# Linux / macOS:
-go build -o bin/server ./cmd/server
-# Windows:
-go build -o bin/server.exe ./cmd/server
-
-# Menjalankan server
-go run ./cmd/server
-```
-
----
-
-## Software Architecture & Design Patterns
-
-Arsitektur SymphoniaTic Backend menerapkan pemisahan tanggung jawab berbasis *Domain-Driven Layering*, native SQL tanpa dependensi ORM, serta pemrosesan konkurensi asinkron yang aman:
+Backend mengadopsi pemisahan lapisan **Controller → Repository → Database** berbasis interface dan native SQL:
 
 ```text
 be/
 ├── cmd/server/
-│   ├── main.go              # Entrypoint aplikasi, pemisahan otorisasi rute, CORS, graceful shutdown
-│   └── main_test.go         # Pengujian segregasi otorisasi role ADMIN vs PETUGAS pada router Fiber
+│   ├── main.go                 # Entrypoint, wiring DI, CORS, rate limiter, router, sweeper & graceful shutdown
+│   └── main_test.go            # Pengujian segregasi otorisasi RBAC & rate limiter
 ├── config/
-│   ├── config.go            # Centralized strongly-typed configuration dengan validasi nilai default
-│   └── config_test.go       # Pengujian unit parsing konfigurasi
-├── controllers/             # Domain-driven HTTP handlers (Fiber context)
-│   ├── admin_controller.go  # Endpoint manajemen event, metrik finansial, dan audit admin
-│   ├── auth.go              # Autentikasi customer, OTP registrasi, password reset, dan JWT
-│   ├── category_controller.go # Pengelolaan kategori tiket konser (harga, kuota)
-│   ├── event_controller.go  # Katalog publik event konser dan rundown pertunjukan
-│   ├── order_controller.go  # Checkout pemesanan tiket dengan isolasi transaksi
-│   ├── refund_controller.go # Pengajuan dan verifikasi pengembalian dana publik
-│   ├── ticket_controller.go # Lookup tiket konser dan validasi e-ticket
-│   └── user.go              # Manajemen profil pengguna dan ringkasan transaksi
-├── database/                # Inisialisasi pool PostgreSQL native dan auto-migration DDL
-├── repositories/            # Data access layer berbasis interface dan native SQL
-│   ├── interfaces.go        # Kontrak antarmuka: EventRepository, OrderRepository, RefundRepository, UserRepository
-│   ├── event_repository.go  # Query konser, kategori tiket, dan optimasi join
-│   ├── order_repository.go  # Query pesanan tiket, row locking FOR UPDATE, dan update status
-│   ├── refund_repository.go # Query pengajuan refund dan pemulihan kuota tiket
-│   ├── user_repository.go   # Query data akun pengguna, role, dan verifikasi kredensial
-│   └── repository_mock.go   # Implementasi in-memory mock untuk pengujian unit independen
-├── services/                # Integrasi layanan eksternal
-│   ├── mailer.go            # Bounded email worker pool asinkron dengan fallback goroutine
-│   ├── email_templates.go   # Engine rendering template email berbasis Go embed.FS
-│   └── templates/           # Template HTML: eticket, pengingat, refund OTP, status refund, auth OTP
-├── utils/                   # Utilitas kriptografi, hash password, token JWT, dan standarisasi response
-└── docs/                    # Dokumentasi OpenAPI / Swagger otomatis
+│   ├── config.go               # Loader konfigurasi terpusat (.env + default aman)
+│   └── config_test.go          # Pengujian parsing konfigurasi
+├── controllers/                # HTTP handlers per domain (validasi input, auth context, APIResponse)
+│   ├── auth.go                 # Registrasi OTP, login password/OTP, lupa password, /auth/me
+│   ├── user.go                 # Riwayat order user, profil, rekening refund default, opt-out promo, ubah password
+│   ├── event_controller.go     # Katalog konser, kursi, cancel & reschedule konser (broadcast otomatis)
+│   ├── category_controller.go  # CRUD kategori tiket & sinkronisasi kuota
+│   ├── order_controller.go     # CreateOrder (Snap), CancelOrder, ResendETicket, UpdateAttendeeNames, Admin Orders
+│   ├── payment_controller.go   # Webhook Midtrans, SyncOrderPaymentStatus, SimulateSandboxPayment
+│   ├── refund_controller.go    # Refund OTP publik, Direct User Refund, WithdrawRefund, Admin Review & Batch Refund
+│   ├── ticket_controller.go    # Lookup tiket publik, CheckInTicket (multi-seat), RevertCheckIn, AttendanceSummary
+│   ├── promo_controller.go     # Promo aktif publik, validasi diskon, & CRUD promo admin
+│   ├── broadcast_controller.go # Email broadcast massal, retry gagal, & unsubscribe promo
+│   ├── staff_controller.go     # Manajemen staf RBAC & AuditTrailMiddleware
+│   └── security_controller.go  # Pencarian audit log & manajemen IP blocklist
+├── database/                   # Connection pool PostgreSQL & auto-migration initSchema()
+├── middleware/                 # RequireUserAuth, RequireAdminAuth(roles...), IPBlocklistManager
+├── models/                     # Struct request, entity database, & APIResponse envelope
+├── repositories/               # Interface & implementasi native SQL + repository_mock.go
+├── services/                   # Midtrans client, bounded email worker pool, templates HTML (embed.FS), scheduler
+└── utils/                      # JWT user/admin, bcrypt hashing, parser tanggal/jam Indonesia
 ```
 
-### 1. Centralized Configuration & Graceful Shutdown
-- Konfigurasi aplikasi dikelola secara terpusat pada paket `config/` menggunakan struct `Config` dengan nilai default yang aman untuk pengujian maupun deployment produksi.
-- Server mendengarkan sinyal OS (`SIGINT`, `SIGTERM`) untuk menjalankan *graceful shutdown*: menutup koneksi HTTP Fiber, menguras antrean worker email, dan menutup koneksi database pool tanpa memutus transaksi yang sedang aktif.
-
-### 2. Domain-Driven Controllers & Repository Layer
-- Controller didekomposisi per domain spesifik untuk memisahkan logika validasi HTTP dari akses data.
-- Paket `repositories/` menyediakan abstraksi antarmuka (interface) menggunakan native `database/sql`. Hal ini memastikan performa query optimal dan memfasilitasi *mocking* saat unit testing tanpa memerlukan koneksi database riil.
-- Transaksi pemesanan tiket pada `OrderRepository` menerapkan `SELECT ... FOR UPDATE` untuk mencegah *race condition* dan *overselling* kuota tiket saat lonjakan trafik bersamaan.
-
-### 3. Bounded Email Worker Pool
-- Layanan pengiriman email pada `services/mailer.go` menggunakan pola *worker pool* dengan channel berpenyangga (*buffered channel*) berkapasitas 100 job dan 3 goroutine pekerja paralel.
-- Dilengkapi mekanisme fallback: jika antrean utama penuh, sistem menjalankan *standby worker* non-blocking agar permintaan klien tidak mengalami *timeout*.
-- Seluruh template HTML e-tiket dan OTP di-*embed* langsung ke dalam binary aplikasi menggunakan fitur `embed.FS` standar Go.
-
-### 4. Comprehensive Testing Suite & Mock Repositories
-- Seluruh paket controller, repository, worker pool email, dan fungsi utilitas telah dilengkapi dengan rangkaian *unit test* komprehensif.
-- Menggunakan `repository_mock.go` untuk mensimulasikan kegagalan database, konflik kuota, dan validasi response tanpa dependensi eksternal.
+### Karakteristik Teknis Utama
+- **Concurrency-Safe Ticket War (`SELECT ... FOR UPDATE`)**: Pemesanan, pembatalan, *expiry sweeper*, dan *check-in* mengunci baris terkait di PostgreSQL sehingga mencegah *overselling* kuota maupun kursi ganda.
+- **Integrasi Midtrans Snap & Core API**: Pembuatan token Snap, verifikasi *signature SHA-512* pada webhook notifikasi, sinkronisasi manual status transaksi, serta `CancelTransaction` dan `ExpireTransaction` ke Midtrans Core API.
+- **Background Schedulers**:
+  - `StartEventCompletionScheduler`: Menandai konser yang telah selesai menjadi `COMPLETED` secara berkala.
+  - `startPendingOrderExpirySweeper`: Melepaskan kursi, kuota tiket, dan kuota promo untuk pesanan `PENDING_PAYMENT` yang melewati `payment_expired_at` sekaligus memanggil Midtrans Expire API.
+- **Bounded Email Worker Pool**: Antrean email berpenyangga (kapasitas 200 job, 5 worker) dengan fallback non-blocking dan template HTML ter-embed (`embed.FS`).
+- **Graceful Shutdown**: Menangani `SIGINT`/`SIGTERM` untuk menghentikan scheduler, menutup server Fiber, menguras antrean email, dan menutup pool database.
 
 ---
 
-## Continuous Integration & Delivery (CI/CD)
+## Memulai di Lingkungan Lokal
 
-SymphoniaTic Backend menerapkan otomatisasi pipeline CI/CD menggunakan **GitHub Actions** (`.github/workflows/ci.yml`).
+### 1. Jalankan PostgreSQL & Mailpit (Docker)
+Dari root monorepo (`SymphoniaTic/`):
+```bash
+docker compose up -d db mailpit
+```
 
-### Karakteristik Pipeline
-- **Multi-OS Matrix**: Setiap perubahan kode diuji secara paralel di 3 sistem operasi utama:
-  - `ubuntu-latest` (Linux)
-  - `macos-latest` (macOS)
-  - `windows-latest` (Windows)
-- **Verifikasi Dependensi**: Memeriksa integritas checksum modul menggunakan `go mod verify` dan memastikan konsistensi file `go.sum`.
-- **Pengujian Unit & Deteksi Race Condition**: Menjalankan pengujian unit dengan race detector (`-race`) pada lingkungan Linux dan macOS, serta pengujian komprehensif pada Windows.
-- **Kompilasi Binary Multi-Platform**: Memverifikasi kompilasi binary server untuk format target masing-masing OS (`bin/server` pada Linux/macOS dan `bin/server.exe` pada Windows).
-- **Triggers**: Pipeline berjalan otomatis pada aksi `push` ke branch `main`, `master`, `refactor/**`, serta pada setiap `pull_request` menuju `main` dan `master`.
+### 2. Konfigurasi `.env`
+Salin template konfigurasi lalu sesuaikan bila perlu:
+```bash
+cd be
+cp .env.example .env
+```
+
+### 3. Jalankan Server
+```bash
+go run ./cmd/server
+```
+Schema database dan seed data awal otomatis diinisialisasi saat boot melalui `database.initSchema()`. Untuk eksekusi manual skema SQL, gunakan `psql -h localhost -U symphoniatic -d symphoniatic_db -f setup.sql`.
+
+### Build Script Lintas Platform
+- **Linux / macOS (`Makefile`)**: `make test`, `make test-race`, `make build`, `make run`, `make tidy`, `make clean`
+- **Windows (`build.ps1`)**: `.\build.ps1 test`, `.\build.ps1 test-race`, `.\build.ps1 build`, `.\build.ps1 run`
 
 ---
 
-## Standard API Response Envelope
+## Variabel Lingkungan (`.env`)
 
-All endpoints in the SymphoniaTic REST API return consistent JSON structures using the `APIResponse` envelope:
-
-### Successful Request (200 OK / 201 Created)
-```json
-{
-  "success": true,
-  "message": "User-friendly status message in Bahasa Indonesia",
-  "data": { ... }
-}
-```
-
-### Failed Request (400 / 401 / 403 / 404 / 429 / 500)
-```json
-{
-  "success": false,
-  "message": "User-friendly error message in Bahasa Indonesia",
-  "error": "Internal technical detail (optional / debug only)"
-}
-```
+| Variabel | Default | Keterangan |
+| :--- | :--- | :--- |
+| `PORT` | `8082` | Port HTTP server REST API |
+| `FRONTEND_BASE_URL` | `http://localhost:4321` | Base URL frontend untuk tautan absolut pada email (`/refund`, `/unsubscribe`) |
+| `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `DB_SSLMODE` | `localhost`, `5432`, ..., `disable` | Kredensial koneksi PostgreSQL |
+| `JWT_SECRET` | *(Wajib diisi)* | Secret key penandatanganan token JWT user & staf |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_SENDER_EMAIL`, `SMTP_SENDER_NAME` | `localhost`, `1025`, ... | Konfigurasi relay SMTP (Mailpit pada lokal/staging) |
+| `SUPER_ADMIN_USERNAME` / `SUPER_ADMIN_PASSWORD` | `superadmin` / `123` | Akun seed awal Super Admin (hanya untuk seed awal lokal) |
+| `ADMIN_USERNAME` / `ADMIN_PASSWORD` | `admin` / `123` | Akun seed awal Admin Operasional |
+| `PETUGAS_USERNAME` / `PETUGAS_PASSWORD` | `petugas` / `123` | Akun seed awal Petugas Gate |
+| `ALLOW_FUTURE_CHECKIN` | `false` | Set `true` khusus uji coba scan tiket konser masa depan |
+| `MIDTRANS_IS_PRODUCTION` | `false` | `false` untuk Sandbox, `true` untuk Production (menonaktifkan `/sandbox-simulate`) |
+| `MIDTRANS_SERVER_KEY`, `MIDTRANS_CLIENT_KEY`, `MIDTRANS_SIGNATURE_SECRET_KEY` | - | Kredensial Midtrans Snap & verifikasi webhook |
+| `MIDTRANS_STRICT_ENABLED_PAYMENTS` | `false` | Membatasi pilihan metode bayar di popup Snap sesuai metode yang dipilih |
+| `MIDTRANS_EXPIRY_MINUTES` | `15` | Batas waktu pembayaran transaksi `PENDING_PAYMENT` |
 
 ---
 
-## Endpoint Quick Reference Table
+## Alur Siklus Hidup Pesanan & Pembayaran
 
-### 1. Events & Concerts (Public)
-| Method | Endpoint | Description | Auth |
+1. **Checkout (`POST /api/v1/orders`)**:
+   - Mengunci kategori tiket, kursi, dan promo di PostgreSQL.
+   - Menghasilkan order berstatus `PENDING_PAYMENT` dan meminta token Snap ke Midtrans. Jika Snap gagal, kompensasi `FailPendingOrder` langsung melepaskan seluruh inventori.
+2. **Penyelesaian atau Pembatalan Pembayaran**:
+   - **Lunas (Webhook / Sync / Sandbox)**: Status menjadi `ISSUED` dan email E-Ticket (dengan QR Code per kursi) otomatis dikirimkan.
+   - **Dibatalkan User/Guest (`POST /api/v1/orders/:orderCode/cancel` atau `/user/orders/:orderCode/cancel`)**: Memverifikasi kepemilikan (JWT `user_id` untuk akun terdaftar; email pemesan untuk pesanan guest), memanggil Midtrans Cancel API, mengubah status menjadi `CANCELLED`, dan mengembalikan kuota tiket, kursi, serta promo.
+   - **Kedaluwarsa (`ExpireStalePendingOrderCodes`)**: Sweeper periodik mengubah status menjadi `EXPIRED`, memanggil Midtrans Expire API, dan melepaskan inventori.
+3. **Gate Check-In & Undo Check-In**:
+   - `POST /api/v1/admin/tickets/checkin` memvalidasi konser aktif, jadwal Open Gate, dan mendukung *per-seat check-in* untuk tiket jamak.
+   - `POST /api/v1/admin/tickets/undo-checkin` mengembalikan status `CHECKED_IN` menjadi `ISSUED` bila terjadi kesalahan pindai petugas.
+4. **Refund & Penarikan Pengajuan**:
+   - Pengajuan refund (via OTP publik `/refunds/submit` atau 1-klik member `/user/orders/:orderCode/refund`) mengubah order menjadi `REFUND_REQUESTED`.
+   - User dapat menarik kembali pengajuan selama masih `PENDING` (`WithdrawRefund`) sehingga tiket kembali `ISSUED`.
+   - Saat admin menyetujui (`APPROVED` / `COMPLETED`) atau menjalankan *Batch Refund* konser batal, kuota kategori, kursi, **dan kuota/riwayat pemakaian promo** ikut dikembalikan.
+
+---
+
+## Referensi Endpoint API (`/api/v1`)
+
+Seluruh respons dibungkus format standar `{ "success": boolean, "message": string, "data": any, "error"?: string }`.
+
+### Publik & Transaksi
+| Method | Endpoint | Keterangan |
+| :--- | :--- | :--- |
+| `GET` | `/events`, `/events/:id`, `/events/:id/seats` | Katalog konser, detail, & denah ketersediaan kursi |
+| `POST` | `/orders` | Buat pesanan baru & inisiasi Midtrans Snap |
+| `POST` | `/orders/:orderCode/cancel` | Batalkan pesanan `PENDING_PAYMENT` (JWT user atau email guest) |
+| `POST` | `/orders/:orderCode/sync-payment` | Sinkronisasi status pembayaran langsung ke Midtrans |
+| `POST` | `/orders/:orderCode/sandbox-simulate` | Simulasi `settlement` / `expire` / `cancel` (Non-Production Only) |
+| `POST` | `/payments/midtrans/notification` | Webhook notifikasi Midtrans (verifikasi signature SHA-512) |
+| `GET` | `/tickets/lookup?code=...` | Lookup status & detail tiket berdasarkan kode order |
+| `GET` / `POST` | `/promos/active`, `/promos/validate` | Daftar promo aktif & kalkulasi validasi diskon |
+| `POST` | `/refunds/request-otp`, `/refunds/submit`, `/refunds/status` | Alur refund publik terverifikasi OTP |
+| `POST` | `/refunds/:orderCode/withdraw` | Batalkan pengajuan refund `PENDING` oleh pemohon |
+| `GET` / `POST` | `/unsubscribe?token=...` | Berhenti berlangganan email promo |
+
+### Autentikasi & Akun User (`/auth` & `/user`)
+| Method | Endpoint | Auth | Keterangan |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/api/v1/events` | List all concert events with categories and rundowns | Public |
-| `GET` | `/api/v1/events/:id` | Retrieve single concert event by ID | Public |
+| `POST` | `/auth/register/request-otp`, `/auth/register/verify-otp` | Public | Registrasi akun via OTP email |
+| `POST` | `/auth/login/password`, `/auth/login/request-otp`, `/auth/login/verify-otp` | Public | Login password atau OTP email |
+| `POST` | `/auth/forgot-password/request-otp`, `/verify-otp`, `/reset` | Public | Pemulihan kata sandi 3 langkah |
+| `GET` | `/auth/me` | Bearer User | Ambil profil akun aktif |
+| `GET` | `/user/orders`, `/user/orders/:orderCode`, `/user/dashboard-summary` | Bearer User | Daftar pesanan, detail, & metrik ringkasan akun |
+| `POST` | `/user/orders/:orderCode/cancel` | Bearer User | Batalkan pesanan `PENDING_PAYMENT` milik akun |
+| `POST` | `/user/orders/:orderCode/resend-eticket` | Bearer User | Kirim ulang email E-Ticket (status aktif/lunas) |
+| `PATCH` | `/user/orders/:orderCode/attendees` | Bearer User | Ubah nama pemegang tiket sebelum check-in |
+| `POST` | `/user/orders/:orderCode/refund`, `/user/orders/:orderCode/refund/withdraw` | Bearer User | Ajukan refund langsung atau batalkan pengajuan `PENDING` |
+| `GET` | `/user/refunds` | Bearer User | Riwayat pengajuan refund akun |
+| `PUT` / `POST` | `/user/profile`, `/user/change-password` | Bearer User | Perbarui profil, rekening refund default, opt-out promo, & password |
 
-### 2. User Authentication (`/api/v1/auth`)
-| Method | Endpoint | Description | Auth |
-| :--- | :--- | :--- | :--- |
-| `POST` | `/api/v1/auth/register/request-otp` | Request OTP for new account registration | Public |
-| `POST` | `/api/v1/auth/register/verify-otp` | Verify registration OTP and set account password | Public |
-| `POST` | `/api/v1/auth/login/password` | Login using email and password | Public |
-| `POST` | `/api/v1/auth/login/request-otp` | Request OTP for passwordless login | Public |
-| `POST` | `/api/v1/auth/login/verify-otp` | Verify login OTP and receive JWT token | Public |
-| `POST` | `/api/v1/auth/forgot-password/request-otp` | Request password reset OTP | Public |
-| `POST` | `/api/v1/auth/forgot-password/verify-otp` | Verify reset OTP and receive reset token | Public |
-| `POST` | `/api/v1/auth/forgot-password/reset` | Set new password using reset token | Public |
-| `GET` | `/api/v1/auth/me` | Fetch authenticated user profile | Bearer Token |
-
-### 3. User Account Management (`/api/v1/user`)
-| Method | Endpoint | Description | Auth |
-| :--- | :--- | :--- | :--- |
-| `PUT` | `/api/v1/user/profile` | Update user name and phone number | Bearer Token |
-| `POST` | `/api/v1/user/change-password` | Change password from inside active session | Bearer Token |
-| `GET` | `/api/v1/user/dashboard-summary` | Summary metrics: tickets, events, refunds | Bearer Token |
-| `GET` | `/api/v1/user/orders` | Order history for authenticated user (filter: `?status=`) | Bearer Token |
-| `GET` | `/api/v1/user/orders/:orderCode` | Detail of a specific user order | Bearer Token |
-| `GET` | `/api/v1/user/refunds` | Refund history and status tracking | Bearer Token |
-
-### 4. Ticket Orders & Lookup (`/api/v1/orders`, `/api/v1/tickets`)
-| Method | Endpoint | Description | Auth |
-| :--- | :--- | :--- | :--- |
-| `POST` | `/api/v1/orders` | Ticket checkout with row locking (autofills if authenticated) | Public / User |
-| `GET` | `/api/v1/tickets/lookup` | Public lookup by order code (`?code=SYM-xxx`) | Public |
-
-### 5. Public Refunds (`/api/v1/refunds`)
-| Method | Endpoint | Description | Auth |
-| :--- | :--- | :--- | :--- |
-| `POST` | `/api/v1/refunds/request-otp` | Request OTP to verify refund application | Public |
-| `POST` | `/api/v1/refunds/submit` | Submit refund form (OTP + bank account) | Public |
-| `POST` | `/api/v1/refunds/status` | Check refund status by order code and email | Public |
-
-### 6. Super Admin, Admin & Gate Officer Panel (`/api/v1/admin`)
-
-Otorisasi endpoint `/api/v1/admin` menerapkan prinsip *Least Privilege* berjenjang:
-- **`PETUGAS`**: Dibatasi pada operasional pintu masuk (`/orders` read-only, `/tickets/checkin`, `/tickets/attendance-summary`).
-- **`ADMIN`**: Mengelola konser, kategori kursi, promo, pesanan, metrik, dan permohonan refund.
-- **`SUPER_ADMIN`**: Memiliki akses penuh termasuk manajemen akun staf dinamis (`admin_users`) dan penelusuran rekam jejak aktivitas (`audit_logs`).
-
-| Method | Endpoint | Description | Auth |
-| :--- | :--- | :--- | :--- |
-| `POST` | `/api/v1/admin/login` | Super Admin / Admin / Gate Officer login (DB `admin_users` + fallback env) | Public |
-| `GET` | `/api/v1/admin/staff` | List semua akun staf (`?role=`, `?search=`) | `SUPER_ADMIN` |
-| `POST` | `/api/v1/admin/staff` | Tambah akun staf baru (`SUPER_ADMIN`, `ADMIN`, `PETUGAS`) | `SUPER_ADMIN` |
-| `PUT` | `/api/v1/admin/staff/:id` | Perbarui profil dan peran akun staf | `SUPER_ADMIN` |
-| `PATCH` | `/api/v1/admin/staff/:id/status` | Aktifkan atau nonaktifkan akun staf | `SUPER_ADMIN` |
-| `POST` | `/api/v1/admin/staff/:id/reset-password` | Reset kata sandi akun staf | `SUPER_ADMIN` |
-| `DELETE` | `/api/v1/admin/staff/:id` | Hapus permanen akun staf | `SUPER_ADMIN` |
-| `GET` | `/api/v1/admin/audit-logs` | Riwayat log audit kronologis (`?action=`, `?search=`, `?limit=`) | `SUPER_ADMIN` |
-| `GET` | `/api/v1/admin/dashboard` | Real-time analytics (revenue, tickets, breakdown) | `ADMIN`, `SUPER_ADMIN` |
-| `POST` | `/api/v1/admin/upload` | Upload event poster image (multipart form data) | `ADMIN`, `SUPER_ADMIN` |
-| `POST` | `/api/v1/admin/events` | Create new concert event and ticket categories | `ADMIN`, `SUPER_ADMIN` |
-| `PUT` | `/api/v1/admin/events/:id` | Update concert event details | `ADMIN`, `SUPER_ADMIN` |
-| `PATCH` | `/api/v1/admin/events/:id/toggle-close` | Open or close concert ticket sales | `ADMIN`, `SUPER_ADMIN` |
-| `DELETE` | `/api/v1/admin/events/:id` | Delete concert event and categories | `ADMIN`, `SUPER_ADMIN` |
-| `POST` | `/api/v1/admin/events/:id/categories` | Add ticket category to event | `ADMIN`, `SUPER_ADMIN` |
-| `PUT` | `/api/v1/admin/categories/:id` | Update ticket category (price, name, quota) | `ADMIN`, `SUPER_ADMIN` |
-| `DELETE` | `/api/v1/admin/categories/:id` | Delete ticket category | `ADMIN`, `SUPER_ADMIN` |
-| `GET` | `/api/v1/admin/orders` | List all transactions (`?search=` and `?status=`) | `SUPER_ADMIN`, `ADMIN`, `PETUGAS` |
-| `PATCH` | `/api/v1/admin/orders/:id/status` | Update transaction status (`CHECKED_IN`, `REMINDED`, etc.) | `ADMIN`, `SUPER_ADMIN` |
-| `POST` | `/api/v1/admin/tickets/checkin` | Atomic ticket QR check-in validation | `SUPER_ADMIN`, `ADMIN`, `PETUGAS` |
-| `GET` | `/api/v1/admin/tickets/attendance-summary` | Gate attendance summary (`?event_id=` optional) | `SUPER_ADMIN`, `ADMIN`, `PETUGAS` |
-| `GET` | `/api/v1/admin/refunds` | List all refund submissions | `ADMIN`, `SUPER_ADMIN` |
-| `PATCH` | `/api/v1/admin/refunds/:id/status` | Approve or reject refund with auto quota restock | `ADMIN`, `SUPER_ADMIN` |
+### Portal Operasional (`/admin`)
+| Role | Endpoint Utama |
+| :--- | :--- |
+| **Public** | `POST /admin/login` |
+| **`ADMIN` & `PETUGAS`** | `GET /admin/orders`, `POST /admin/tickets/checkin`, `POST /admin/tickets/undo-checkin`, `GET /admin/tickets/attendance-summary` |
+| **`ADMIN`** | `GET /admin/dashboard`, `POST /admin/upload`, Event CRUD + `/toggle-close` + `/cancel` + `/reschedule` + `/batch-refund`, Category CRUD, `PATCH /admin/orders/:id/status`, Refunds (`GET`, `PATCH /:id/status`), Promos CRUD, Broadcasts CRUD + `/retry` |
+| **`SUPER_ADMIN`** | Staff CRUD + `/status` + `/reset-password`, `GET /admin/audit-logs`, `GET /admin/audit-logs/search`, Security Blocked IPs (`GET`, `POST`, `DELETE`) |
 
 ---
 
-## Detailed Module Documentation
+## Keamanan, Rate Limiting & RBAC
 
-### Module 1: Events and Concerts (Public)
-
-#### 1. List All Concert Events
-- **Method / URL**: `GET /api/v1/events`
-- **Auth**: None
-- **Response (200 OK)**:
-```json
-{
-  "success": true,
-  "message": "Berhasil mengambil data konser",
-  "data": [
-    {
-      "id": "evt-1",
-      "title": "Symphony No. 5 in C minor",
-      "subtitle": "Opus 67: I. Allegro con brio Masterpiece",
-      "artist": "Royal Philharmonic Orchestra & Jakarta Choral Society",
-      "conductor": "Maestro Alexander Vance",
-      "venue": "Aula Simfonia Jakarta",
-      "address": "Jl. Industri Blok B14 No.1, Kemayoran, Jakarta Pusat 10720",
-      "date": "Sabtu, 18 April 2026",
-      "time": "19:30 WIB",
-      "openGate": "18:00 WIB",
-      "category": "SIMFONI",
-      "categoryBadgeColor": "bg-amber-500/20 text-amber-300 border-amber-500/40",
-      "image": "https://images.unsplash.com/photo-1465847899084-d164df4dedc6",
-      "audioUrl": "/audio/Ludwig van Beethoven - Symphony n.5.mp3",
-      "organizer": "Royal Philharmonic Foundation & SymphoniaTic Events",
-      "description": "Ludwig van Beethoven orchestral masterpiece...",
-      "isClosed": false,
-      "rundown": [
-        { "time": "18:00 WIB", "activity": "Open Gate & Ticket Registration" },
-        { "time": "19:30 WIB", "activity": "Main Performance Commences" }
-      ],
-      "categories": [
-        {
-          "id": "c1-vip",
-          "eventId": "evt-1",
-          "name": "VIP Orchestral Pit",
-          "price": 750000,
-          "quota": 14,
-          "remainingQuota": 14,
-          "createdAt": "2026-08-04T07:00:00Z"
-        }
-      ]
-    }
-  ]
-}
-```
-
-#### 2. Get Concert Event Details
-- **Method / URL**: `GET /api/v1/events/:id` (e.g. `/api/v1/events/evt-1`)
-- **Auth**: None
-- **Response (200 OK)**: Returns single `EventItem` object.
-- **Response (404 Not Found)**:
-```json
-{
-  "success": false,
-  "message": "Konser tidak ditemukan"
-}
-```
+- **Rate Limiting**: Pembatasan request per IP untuk registrasi/login/lupa password (`10/menit`), pembuatan order (`15/menit`), lookup/sync (`30/menit`), dan webhook (`60/menit`).
+- **IP Blocklist & Security Audit Middleware**: Mencatat percobaan `401`/`403` dan probe mencurigakan, serta mendukung pemblokiran IP otomatis maupun manual oleh `SUPER_ADMIN`.
+- **OTP Security**: OTP kedaluwarsa dalam 5 menit (auth) / 10 menit (refund), cooldown kirim ulang 60 detik (`429`), dan maksimal 5 kali salah input.
+- **Kepemilikan Ketat**: User terautentikasi tidak dapat menyamar lewat payload email; guest tanpa login tidak dapat membatalkan pesanan milik akun terdaftar.
 
 ---
 
-### Module 2: User Authentication (`/api/v1/auth`)
+## Skema Database PostgreSQL
 
-#### 1. Request Registration OTP
-- **Method / URL**: `POST /api/v1/auth/register/request-otp`
-- **Body**:
-```json
-{
-  "email": "user@example.com",
-  "name": "John Doe"
-}
-```
-- **Response (200 OK)**: OTP sent to user email (expires in 5 minutes).
-
-#### 2. Verify Registration OTP and Create Account
-- **Method / URL**: `POST /api/v1/auth/register/verify-otp`
-- **Body**:
-```json
-{
-  "email": "user@example.com",
-  "name": "John Doe",
-  "otpCode": "123456",
-  "password": "SecurePassword123!"
-}
-```
-- **Response (201 Created)**: Returns JWT auth `token` and `user` profile object.
-
-#### 3. Password Login
-- **Method / URL**: `POST /api/v1/auth/login/password`
-- **Body**:
-```json
-{
-  "email": "user@example.com",
-  "password": "SecurePassword123!"
-}
-```
-- **Response (200 OK)**: Returns JWT auth `token` and `user` profile object.
-
-#### 4. Passwordless Login via OTP
-1. **Request Login OTP**: `POST /api/v1/auth/login/request-otp`
-   ```json
-   { "email": "user@example.com" }
-   ```
-2. **Verify Login OTP**: `POST /api/v1/auth/login/verify-otp`
-   ```json
-   { "email": "user@example.com", "otpCode": "654321" }
-   ```
-   *Response (200 OK)*: Returns JWT `token` and `user` profile object.
-
-#### 5. Password Reset Workflow
-1. **Request Reset OTP**: `POST /api/v1/auth/forgot-password/request-otp`
-   ```json
-   { "email": "user@example.com" }
-   ```
-2. **Verify Reset OTP**: `POST /api/v1/auth/forgot-password/verify-otp`
-   ```json
-   { "email": "user@example.com", "otpCode": "112233" }
-   ```
-   *Response (200 OK)*: Returns `resetToken`.
-3. **Set New Password**: `POST /api/v1/auth/forgot-password/reset`
-   ```json
-   {
-     "resetToken": "eyJhbGciOiJIUzI1Ni...",
-     "newPassword": "NewSecurePassword123!"
-   }
-   ```
-
-#### 6. Get Current User Profile
-- **Method / URL**: `GET /api/v1/auth/me`
-- **Header**: `Authorization: Bearer <token>`
-- **Response (200 OK)**: Returns authenticated `UserRecord`.
+Tabel utama yang dikelola oleh `database.initSchema()` dan `setup.sql`:
+- `events`, `ticket_categories`, `seats` — Katalog konser, kategori tiket, dan status kursi (`AVAILABLE` / `BOOKED`).
+- `orders` — Transaksi pemesanan, metadata Midtrans (`snap_token`, `midtrans_transaction_id`, `payment_status`, `payment_expired_at`), `seat_checkins`, & status order.
+- `refund_requests` — Pengajuan refund, data rekening, OTP verifikasi, & status (`OTP_SENT`, `PENDING`, `APPROVED`, `COMPLETED`, `REJECTED`, `WITHDRAWN`).
+- `users`, `auth_otps` — Akun pelanggan, rekening refund default, preferensi `email_promo_opt_out`, dan OTP autentikasi.
+- `promotions`, `user_promo_usages` — Kode promo, kuota penggunaan, dan pencatatan pemakaian per akun/order.
+- `admin_users`, `audit_logs`, `blocked_ips` — Akun staf RBAC, jejak audit operasional/keamanan, dan daftar blokir IP.
+- `email_broadcasts`, `email_broadcast_logs` — Riwayat broadcast pengumuman/promo dan status pengiriman per penerima.
 
 ---
 
-### Module 3: Customer Account Management (`/api/v1/user`)
+## Pengujian & Pipeline CI/CD
 
-All routes in this module require: `Authorization: Bearer <token>`
-
-#### 1. Update Profile
-- **Method / URL**: `PUT /api/v1/user/profile`
-- **Body**:
-```json
-{
-  "name": "John Doe Updated",
-  "phone": "081234567890"
-}
+### Menjalankan Pengujian Secara Lokal
+```bash
+cd be
+go mod verify
+go test -short -v -race ./...
+go build ./...
 ```
+> Menghilangkan flag `-short` akan menjalankan E2E integration test terhadap instance PostgreSQL lokal (memerlukan database aktif).
 
-#### 2. Change Password
-- **Method / URL**: `POST /api/v1/user/change-password`
-- **Body**:
-```json
-{
-  "oldPassword": "CurrentPassword123!",
-  "newPassword": "NewStrongPassword123!"
-}
-```
-
-#### 3. User Dashboard Summary
-- **Method / URL**: `GET /api/v1/user/dashboard-summary`
-- **Response (200 OK)**:
-```json
-{
-  "success": true,
-  "message": "Berhasil mengambil ringkasan statistik akun.",
-  "data": {
-    "totalTicketsBought": 4,
-    "upcomingEventsCount": 2,
-    "pastEventsCount": 2,
-    "activeRefundsCount": 0
-  }
-}
-```
-
-#### 4. User Order History
-- **Method / URL**: `GET /api/v1/user/orders`
-- **Query Filters**: `?status=ISSUED`, `?status=CHECKED_IN`, or `?status=REFUNDED`
-
-#### 5. User Specific Order
-- **Method / URL**: `GET /api/v1/user/orders/:orderCode` (e.g. `/api/v1/user/orders/SYM-849201`)
-
-#### 6. User Refunds List
-- **Method / URL**: `GET /api/v1/user/refunds`
-
----
-
-### Module 4: Ticket Orders and Verification
-
-#### 1. Checkout Ticket Order (`POST /api/v1/orders`)
-Handles ticket reservation with atomic row locking (`SELECT ... FOR UPDATE`) to prevent overselling during high concurrency.
-
-- **Authenticated Checkout**: When `Authorization: Bearer <token>` is present, `userName` and `userEmail` are inferred automatically.
-- **Guest Checkout**: Supply `userName` and `userEmail` explicitly.
-
-- **Request Body (Authenticated)**:
-```json
-{
-  "eventId": "evt-1",
-  "ticketCategoryId": "c1-vip",
-  "quantity": 2
-}
-```
-
-- **Request Body (Guest)**:
-```json
-{
-  "eventId": "evt-1",
-  "ticketCategoryId": "c1-vip",
-  "quantity": 2,
-  "userName": "Jane Doe",
-  "userEmail": "jane@example.com"
-}
-```
-
-- **Response (201 Created)**:
-```json
-{
-  "success": true,
-  "message": "Simulasi Pembayaran Sandbox Berhasil & E-Ticket Terbit!",
-  "data": {
-    "id": "ord-uuid-5678",
-    "orderCode": "SYM-849201",
-    "userId": "usr-uuid-1234",
-    "eventId": "evt-1",
-    "eventTitle": "Symphony No. 5 in C minor",
-    "artist": "Royal Philharmonic Orchestra & Jakarta Choral Society",
-    "venue": "Aula Simfonia Jakarta",
-    "date": "Sabtu, 18 April 2026 @ 19:30 WIB",
-    "categoryName": "VIP Orchestral Pit",
-    "quantity": 2,
-    "totalPrice": 1500000,
-    "userName": "Jane Doe",
-    "userEmail": "jane@example.com",
-    "qrCode": "QR-SYM-849201",
-    "status": "VERIFIED",
-    "paymentMethod": "SANDBOX_PAYMENT",
-    "createdAt": "2026-08-04T07:15:00Z"
-  }
-}
-```
-
-#### 2. Public Ticket Lookup
-- **Method / URL**: `GET /api/v1/tickets/lookup?code=SYM-849201`
-- **Auth**: None
-- **Response (200 OK)**: Returns verified order record for pass printing and scanning.
-
----
-
-### Module 5: Public Refunds (`/api/v1/refunds`)
-
-#### 1. Request Refund OTP
-- **Method / URL**: `POST /api/v1/refunds/request-otp`
-- **Body**:
-```json
-{
-  "orderCode": "SYM-849201",
-  "userEmail": "jane@example.com"
-}
-```
-- **Rules**: Email must match ticket holder. Orders already marked `CHECKED_IN`, `REFUNDED`, or `CANCELLED` cannot be refunded.
-
-#### 2. Submit Refund Application
-- **Method / URL**: `POST /api/v1/refunds/submit`
-- **Body**:
-```json
-{
-  "orderCode": "SYM-849201",
-  "userEmail": "jane@example.com",
-  "otpCode": "847291",
-  "bankName": "Bank Central Asia (BCA)",
-  "accountNumber": "1234567890",
-  "accountHolder": "Jane Doe",
-  "reason": "Sudden business travel"
-}
-```
-
-#### 3. Check Refund Status
-- **Method / URL**: `POST /api/v1/refunds/status`
-- **Body**:
-```json
-{
-  "orderCode": "SYM-849201",
-  "userEmail": "jane@example.com"
-}
-```
-
----
-
-### Module 6: Admin Management (`/api/v1/admin`)
-
-#### 1. Admin Login
-- **Method / URL**: `POST /api/v1/admin/login`
-- **Body**: `{ "username": "admin", "password": "123" }`
-- **Response (200 OK)**: Returns session admin token.
-
-#### 2. Admin Dashboard Metrics
-- **Method / URL**: `GET /api/v1/admin/dashboard`
-- **Response (200 OK)**: Returns revenue, sold tickets, remaining capacity, event breakdowns, and recent orders.
-
-#### 3. Upload Event Poster Image
-- **Method / URL**: `POST /api/v1/admin/upload`
-- **Content-Type**: `multipart/form-data` (Field: `image`)
-
-#### 4. Event CRUD
-- `POST /api/v1/admin/events`: Create concert event with initial categories.
-- `PUT /api/v1/admin/events/:id`: Update concert details.
-- `PATCH /api/v1/admin/events/:id/toggle-close`: Close or reopen ticket sales.
-- `DELETE /api/v1/admin/events/:id`: Delete event and cascade ticket categories.
-
-#### 5. Category CRUD
-- `POST /api/v1/admin/events/:id/categories`: Add category to event.
-- `PUT /api/v1/admin/categories/:id`: Update category price, name, and quota.
-- `DELETE /api/v1/admin/categories/:id`: Remove category.
-
-#### 6. Order Management
-- `GET /api/v1/admin/orders`: List transactions with optional search (`?search=`) and status filter (`?status=`).
-- `PATCH /api/v1/admin/orders/:id/status`: Update status (`CHECKED_IN`, `REMINDED`, `CANCELLED`). Updating to `REMINDED` triggers automated reminder email.
-
-#### 7. Refund Review
-- `GET /api/v1/admin/refunds`: List pending and past refund submissions.
-- `PATCH /api/v1/admin/refunds/:id/status`: Approve (`APPROVED`) or reject (`REJECTED`) refund.
-  - When approved, order status transitions to `REFUNDED` and category `remaining_quota` is automatically restored.
-
----
-
-## Security & OTP Rate Limiting
-
-- **Expiration**: OTP expires after 5 minutes for authentication and 10 minutes for refunds.
-- **Cooldown**: Resend cooldown of 60 seconds enforced. Requests within the window return HTTP 429.
-- **Max Attempts**: Maximum 5 invalid attempts allowed before OTP is revoked.
-
----
-
-## Database Schema (PostgreSQL)
-
-- `events`: Master concert records, venues, dates, conductor, audio samples, and JSONB rundowns.
-- `ticket_categories`: Seating tiers (VIP, Reguler), price, total quota, and available quota per event.
-- `orders`: Purchase transactions, status (`ISSUED`, `VERIFIED`, `CHECKED_IN`, `REFUNDED`), price, and QR code string.
-- `refund_requests`: Customer refund applications, bank details, reason, status, and OTP verification records.
-- `users`: User accounts with bcrypt password hashes, profile details, and role (`USER` or `ADMIN`).
-- `auth_otps`: OTP dispatch and validation log for registration, login, and password resets.
-
----
-
-## Email Testing with Mailpit
-
-In local development, all outbound transactional email is sent to Mailpit:
-- Open browser at `http://localhost:8025`.
-- Inspect messages for:
-  - Account OTP codes (Registration, Login, Password Reset)
-  - E-Tickets with QR codes and venue guides
-  - Concert reminder notifications
-  - Refund approval or rejection notifications
+### GitHub Actions (`.github/workflows/ci.yml`)
+Berjalan otomatis pada `push` (`main`, `master`, `refactor/**`) dan `pull_request` (`main`, `master`) di matrix **`ubuntu-latest`**, **`macos-latest`**, dan **`windows-latest`**:
+1. `go mod verify` & `git diff --exit-code go.sum`
+2. `go test -short -v -race ./...` (Linux/macOS) dan `go test -short -v ./...` (Windows)
+3. `go build -v ./...` & kompilasi binary server
