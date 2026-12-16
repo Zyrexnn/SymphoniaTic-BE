@@ -45,6 +45,7 @@ func RequireAdminAuth(allowedRoles ...string) fiber.Handler {
 
 		ctx.Locals("admin_id", claims.UserID)
 		ctx.Locals("admin_email", claims.Email)
+		ctx.Locals("admin_username", claims.Email)
 		ctx.Locals("admin_role", claims.Role)
 
 		roleAllowed := claims.Role == "SUPER_ADMIN"

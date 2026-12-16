@@ -3,6 +3,7 @@ package middleware
 import (
 	"context"
 	"fmt"
+	"net"
 	"os"
 	"strings"
 	"sync"
@@ -131,15 +132,28 @@ func (m *IPBlocklistManager) UnblockIP(ctx context.Context, idOrIP string) error
 	return nil
 }
 
-// ResolveClientIP mengizinkan simulasi IP klien di lingkungan development melalui header X-Test-Client-IP
-// agar pengujian blokir IP di localhost tidak mengunci sesi Super Admin.
-func (m *IPBlocklistManager) ResolveClientIP(ctx *fiber.Ctx) string {
-	if strings.EqualFold(strings.TrimSpace(os.Getenv("APP_ENV")), "development") {
-		if testIP := strings.TrimSpace(ctx.Get("X-Test-Client-IP")); testIP != "" {
+func isLoopbackIP(ip string) bool {
+	trimmed := strings.TrimSpace(ip)
+	if strings.EqualFold(trimmed, "localhost") {
+		return true
+	}
+	parsed := net.ParseIP(trimmed)
+	return parsed != nil && parsed.IsLoopback()
+}
+
+func resolveClientIP(appEnv, clientIP, testHeaderIP string) string {
+	if strings.EqualFold(strings.TrimSpace(appEnv), "development") && isLoopbackIP(clientIP) {
+		if testIP := strings.TrimSpace(testHeaderIP); testIP != "" {
 			return testIP
 		}
 	}
-	return ctx.IP()
+	return clientIP
+}
+
+// ResolveClientIP mengizinkan simulasi IP klien di lingkungan development melalui header X-Test-Client-IP
+// hanya untuk koneksi loopback agar pengujian lokal tidak membuka pemalsuan IP dari jaringan eksternal.
+func (m *IPBlocklistManager) ResolveClientIP(ctx *fiber.Ctx) string {
+	return resolveClientIP(os.Getenv("APP_ENV"), ctx.IP(), ctx.Get("X-Test-Client-IP"))
 }
 
 func (m *IPBlocklistManager) isCachedBlocked(ip string) (models.BlockedIP, bool) {

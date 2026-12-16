@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -484,11 +485,26 @@ func TestE2ESuperAdminStaffAndAuditFlow(t *testing.T) {
 		t.Fatalf("Ekspektasi minimal 4 entri audit log untuk siklus hidup staf, dapat %d", len(logsSlice))
 	}
 
-	// 9. Simulasi probe keamanan dari IP eksternal -> verifikasi tercatat & bisa diblokir lalu dibuka kembali
+	// 9. Simulasi probe keamanan dari IP eksternal via loopback dev -> verifikasi tercatat & bisa diblokir lalu dibuka kembali
+	t.Setenv("APP_ENV", "development")
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("gagal membuka listener loopback: %v", err)
+	}
+	go func() {
+		_ = app.Listener(ln)
+	}()
+	t.Cleanup(func() {
+		_ = app.Shutdown()
+	})
+	loopbackBase := "http://" + ln.Addr().String()
+
 	attackerIP := "203.0.113.88"
-	reqProbe := httptest.NewRequest(http.MethodGet, "/api/v1/admin/.env", nil)
+	reqProbe, _ := http.NewRequest(http.MethodGet, loopbackBase+"/api/v1/admin/.env", nil)
 	reqProbe.Header.Set("X-Test-Client-IP", attackerIP)
-	_, _ = app.Test(reqProbe, -1)
+	if respProbe, probeErr := http.DefaultClient.Do(reqProbe); probeErr == nil {
+		_ = respProbe.Body.Close()
+	}
 
 	reqSecSearch := httptest.NewRequest(http.MethodGet, "/api/v1/admin/audit-logs/search?category=SECURITY&ip="+attackerIP, nil)
 	reqSecSearch.Header.Set("Authorization", "Bearer "+superToken)
@@ -516,10 +532,14 @@ func TestE2ESuperAdminStaffAndAuditFlow(t *testing.T) {
 		t.Fatalf("BlockIP gagal: status=%v err=%v", respBlock, err)
 	}
 
-	reqBlockedAttempt := httptest.NewRequest(http.MethodPost, "/api/v1/admin/login", bytes.NewReader(loginSuperBody))
+	reqBlockedAttempt, _ := http.NewRequest(http.MethodPost, loopbackBase+"/api/v1/admin/login", bytes.NewReader(loginSuperBody))
 	reqBlockedAttempt.Header.Set("X-Test-Client-IP", attackerIP)
 	reqBlockedAttempt.Header.Set("Content-Type", "application/json")
-	respBlockedAttempt, _ := app.Test(reqBlockedAttempt, -1)
+	respBlockedAttempt, err := http.DefaultClient.Do(reqBlockedAttempt)
+	if err != nil {
+		t.Fatalf("request blocked attempt gagal: %v", err)
+	}
+	_ = respBlockedAttempt.Body.Close()
 	if respBlockedAttempt.StatusCode != http.StatusForbidden {
 		t.Fatalf("IP yang diblokir harus ditolak 403, dapat: %d", respBlockedAttempt.StatusCode)
 	}

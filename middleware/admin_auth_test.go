@@ -34,9 +34,10 @@ func setupTestApp(allowedRoles ...string) *fiber.App {
 			Success: true,
 			Message: "Akses resource berhasil",
 			Data: fiber.Map{
-				"admin_id":    c.Locals("admin_id"),
-				"admin_email": c.Locals("admin_email"),
-				"admin_role":  c.Locals("admin_role"),
+				"admin_id":       c.Locals("admin_id"),
+				"admin_email":    c.Locals("admin_email"),
+				"admin_username": c.Locals("admin_username"),
+				"admin_role":     c.Locals("admin_role"),
 			},
 		})
 	})
@@ -164,7 +165,7 @@ func TestRequireAdminAuth_AdminRoleSuccess(t *testing.T) {
 	if !ok {
 		t.Fatalf("Expected Data to be map, got: %T", body.Data)
 	}
-	if dataMap["admin_id"] != "admin-1" || dataMap["admin_email"] != "admin@symphoniatic.id" || dataMap["admin_role"] != "ADMIN" {
+	if dataMap["admin_id"] != "admin-1" || dataMap["admin_email"] != "admin@symphoniatic.id" || dataMap["admin_username"] != "admin@symphoniatic.id" || dataMap["admin_role"] != "ADMIN" {
 		t.Errorf("Locals mismatch: got %v", dataMap)
 	}
 }
