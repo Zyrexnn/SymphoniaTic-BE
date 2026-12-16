@@ -3,6 +3,7 @@ package controllers
 import (
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -55,10 +56,23 @@ func (c *TicketController) LookupTicketByCode(ctx *fiber.Ctx) error {
 		})
 	}
 
+	if rawAuthHeader := ctx.Get("Authorization"); strings.HasPrefix(rawAuthHeader, "Bearer ") {
+		rawToken := strings.TrimPrefix(rawAuthHeader, "Bearer ")
+		if claims, tokenErr := utils.ValidateUserToken(rawToken); tokenErr == nil && claims != nil {
+			if (foundOrder.UserID != "" && foundOrder.UserID == claims.UserID) || strings.EqualFold(foundOrder.UserEmail, claims.Email) {
+				return ctx.JSON(models.APIResponse{
+					Success: true,
+					Message: "Tiket ditemukan",
+					Data:    foundOrder,
+				})
+			}
+		}
+	}
+
 	return ctx.JSON(models.APIResponse{
 		Success: true,
 		Message: "Tiket ditemukan",
-		Data:    foundOrder,
+		Data:    models.NewTicketLookupResponse(foundOrder),
 	})
 }
 
@@ -73,6 +87,11 @@ func (c *TicketController) LookupTicketByCode(ctx *fiber.Ctx) error {
 // @Failure 400 {object} models.APIResponse "Tiket sudah digunakan atau status tidak valid"
 // @Failure 404 {object} models.APIResponse "Tiket tidak ditemukan"
 // @Router /admin/tickets/checkin [post]
+func isFutureCheckInAllowed() bool {
+	return strings.EqualFold(strings.TrimSpace(os.Getenv("APP_ENV")), "development") ||
+		strings.EqualFold(strings.TrimSpace(os.Getenv("ALLOW_FUTURE_CHECKIN")), "true")
+}
+
 func (c *TicketController) CheckInTicket(ctx *fiber.Ctx) error {
 	var req models.CheckInRequest
 	_ = ctx.BodyParser(&req)
@@ -91,7 +110,8 @@ func (c *TicketController) CheckInTicket(ctx *fiber.Ctx) error {
 		})
 	}
 
-	orderRecord, err := c.repo.CheckInTicket(ctx.Context(), code, req.BypassOpenGate)
+	bypassOpenGate := req.BypassOpenGate && isFutureCheckInAllowed()
+	orderRecord, err := c.repo.CheckInTicket(ctx.Context(), code, bypassOpenGate)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
 			return ctx.Status(fiber.StatusNotFound).JSON(models.APIResponse{
