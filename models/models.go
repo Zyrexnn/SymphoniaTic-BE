@@ -421,6 +421,18 @@ type UpdateOrderStatusRequest struct {
 	Status string `json:"status"`
 }
 
+type CancelOrderRequest struct {
+	Email string `json:"email,omitempty"`
+}
+
+type WithdrawRefundRequest struct {
+	Email string `json:"email,omitempty"`
+}
+
+type UpdateAttendeeNamesRequest struct {
+	AttendeeNames []string `json:"attendeeNames"`
+}
+
 type CheckInRequest struct {
 	Code           string `json:"code"`
 	OrderCode      string `json:"orderCode,omitempty"`
@@ -564,6 +576,7 @@ type UserRecord struct {
 	Phone                string    `json:"phone,omitempty"`
 	Role                 string    `json:"role"`
 	IsVerified           bool      `json:"isVerified"`
+	EmailPromoOptOut     bool      `json:"emailPromoOptOut"`
 	DefaultRefundBank    string    `json:"defaultRefundBank,omitempty"`
 	DefaultRefundAccount string    `json:"defaultRefundAccount,omitempty"`
 	DefaultRefundHolder  string    `json:"defaultRefundHolder,omitempty"`
@@ -633,8 +646,12 @@ type VerifyOTPResponseData struct {
 }
 
 type UpdateProfileInput struct {
-	Name  string `json:"name"`
-	Phone string `json:"phone"`
+	Name                 string  `json:"name"`
+	Phone                string  `json:"phone"`
+	DefaultRefundBank    *string `json:"defaultRefundBank,omitempty"`
+	DefaultRefundAccount *string `json:"defaultRefundAccount,omitempty"`
+	DefaultRefundHolder  *string `json:"defaultRefundHolder,omitempty"`
+	EmailPromoOptOut     *bool   `json:"emailPromoOptOut,omitempty"`
 }
 
 type ChangePasswordInput struct {

@@ -139,6 +139,9 @@ type MockOrderRepository struct {
 	GetOrderByIDFunc             func(ctx context.Context, id string) (*models.OrderRecord, error)
 	LookupTicketByCodeFunc       func(ctx context.Context, code string) (*models.OrderRecord, error)
 	CheckInTicketFunc            func(ctx context.Context, orderCode string, bypassOpenGate bool) (*models.OrderRecord, error)
+	RevertCheckInFunc            func(ctx context.Context, orderCode string) (*models.OrderRecord, error)
+	CancelPendingOrderFunc       func(ctx context.Context, orderCode, userID, guestEmail string) (*models.OrderRecord, error)
+	UpdateAttendeeNamesFunc      func(ctx context.Context, orderCode, userID, attendeeNames string) (*models.OrderRecord, error)
 	GetUserOrdersFunc            func(ctx context.Context, userID, userEmail, statusFilter string) ([]models.OrderRecord, error)
 	GetUserOrderByCodeFunc       func(ctx context.Context, code, userID, userEmail string) (*models.OrderRecord, error)
 	GetAllOrdersFunc             func(ctx context.Context, searchQuery, statusFilter string) ([]models.OrderRecord, error)
@@ -147,6 +150,7 @@ type MockOrderRepository struct {
 	FailPendingOrderFunc             func(ctx context.Context, orderID string) error
 	ProcessMidtransPaymentUpdateFunc func(ctx context.Context, notif *services.MidtransNotification) (*models.OrderRecord, bool, error)
 	ExpireStalePendingOrdersFunc     func(ctx context.Context, gracePeriod time.Duration) (int, error)
+	ExpireStalePendingOrderCodesFunc func(ctx context.Context, gracePeriod time.Duration) ([]string, error)
 	GetAdminDashboardMetricsFunc     func(ctx context.Context) (*models.AdminDashboardMetrics, error)
 	GetAttendanceSummaryFunc     func(ctx context.Context, eventID string) (*models.GateAttendanceSummary, error)
 	GetUserDashboardSummaryFunc  func(ctx context.Context, userID, userEmail string) (*models.UserDashboardSummary, error)
@@ -183,6 +187,27 @@ func (m *MockOrderRepository) LookupTicketByCode(ctx context.Context, code strin
 func (m *MockOrderRepository) CheckInTicket(ctx context.Context, orderCode string, bypassOpenGate bool) (*models.OrderRecord, error) {
 	if m.CheckInTicketFunc != nil {
 		return m.CheckInTicketFunc(ctx, orderCode, bypassOpenGate)
+	}
+	return nil, nil
+}
+
+func (m *MockOrderRepository) RevertCheckIn(ctx context.Context, orderCode string) (*models.OrderRecord, error) {
+	if m.RevertCheckInFunc != nil {
+		return m.RevertCheckInFunc(ctx, orderCode)
+	}
+	return nil, nil
+}
+
+func (m *MockOrderRepository) CancelPendingOrder(ctx context.Context, orderCode, userID, guestEmail string) (*models.OrderRecord, error) {
+	if m.CancelPendingOrderFunc != nil {
+		return m.CancelPendingOrderFunc(ctx, orderCode, userID, guestEmail)
+	}
+	return nil, nil
+}
+
+func (m *MockOrderRepository) UpdateAttendeeNames(ctx context.Context, orderCode, userID, attendeeNames string) (*models.OrderRecord, error) {
+	if m.UpdateAttendeeNamesFunc != nil {
+		return m.UpdateAttendeeNamesFunc(ctx, orderCode, userID, attendeeNames)
 	}
 	return nil, nil
 }
@@ -243,6 +268,13 @@ func (m *MockOrderRepository) ExpireStalePendingOrders(ctx context.Context, grac
 	return 0, nil
 }
 
+func (m *MockOrderRepository) ExpireStalePendingOrderCodes(ctx context.Context, gracePeriod time.Duration) ([]string, error) {
+	if m.ExpireStalePendingOrderCodesFunc != nil {
+		return m.ExpireStalePendingOrderCodesFunc(ctx, gracePeriod)
+	}
+	return nil, nil
+}
+
 func (m *MockOrderRepository) GetAdminDashboardMetrics(ctx context.Context) (*models.AdminDashboardMetrics, error) {
 	if m.GetAdminDashboardMetricsFunc != nil {
 		return m.GetAdminDashboardMetricsFunc(ctx)
@@ -274,6 +306,7 @@ type MockRefundRepository struct {
 	GetAllRefundsFunc          func(ctx context.Context) ([]models.RefundRequestRecord, error)
 	GetUserRefundsFunc         func(ctx context.Context, userEmail string) ([]models.RefundRequestRecord, error)
 	UpdateRefundStatusFunc     func(ctx context.Context, refundID, newStatus, adminNote string) (*models.RefundRequestRecord, error)
+	WithdrawRefundFunc         func(ctx context.Context, orderCode, userID, guestEmail string) (*models.RefundRequestRecord, error)
 	BatchRefundByEventIDFunc   func(ctx context.Context, eventID string) (*models.BatchRefundResult, []models.OrderRecord, error)
 }
 
@@ -336,6 +369,13 @@ func (m *MockRefundRepository) GetUserRefunds(ctx context.Context, userEmail str
 func (m *MockRefundRepository) UpdateRefundStatus(ctx context.Context, refundID, newStatus, adminNote string) (*models.RefundRequestRecord, error) {
 	if m.UpdateRefundStatusFunc != nil {
 		return m.UpdateRefundStatusFunc(ctx, refundID, newStatus, adminNote)
+	}
+	return nil, nil
+}
+
+func (m *MockRefundRepository) WithdrawRefund(ctx context.Context, orderCode, userID, guestEmail string) (*models.RefundRequestRecord, error) {
+	if m.WithdrawRefundFunc != nil {
+		return m.WithdrawRefundFunc(ctx, orderCode, userID, guestEmail)
 	}
 	return nil, nil
 }

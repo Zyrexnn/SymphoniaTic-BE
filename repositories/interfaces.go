@@ -46,6 +46,10 @@ var (
 	ErrEventAlreadyCancelled        = errors.New("konser sudah berstatus dibatalkan")
 	ErrOpenGateConflict             = errors.New("waktu open gate lama tidak lebih awal dari waktu konser baru")
 	ErrInvalidOrderStatusTransition = errors.New("perubahan status pesanan ini tidak diizinkan")
+	ErrOrderCannotBeCancelled       = errors.New("hanya pesanan yang masih menunggu pembayaran yang dapat dibatalkan")
+	ErrOrderNotOwned                = errors.New("pesanan ini bukan milik akun atau email Anda")
+	ErrRefundCannotBeWithdrawn      = errors.New("pengajuan refund hanya dapat dibatalkan saat masih berstatus PENDING")
+	ErrTicketNotCheckedIn           = errors.New("tiket ini belum berstatus check-in sehingga tidak dapat dibatalkan")
 )
 
 type ErrOTPWrongCode struct {
@@ -79,6 +83,9 @@ type OrderRepository interface {
 	GetOrderByID(ctx context.Context, id string) (*models.OrderRecord, error)
 	LookupTicketByCode(ctx context.Context, code string) (*models.OrderRecord, error)
 	CheckInTicket(ctx context.Context, orderCode string, bypassOpenGate bool) (*models.OrderRecord, error)
+	RevertCheckIn(ctx context.Context, orderCode string) (*models.OrderRecord, error)
+	CancelPendingOrder(ctx context.Context, orderCode, userID, guestEmail string) (*models.OrderRecord, error)
+	UpdateAttendeeNames(ctx context.Context, orderCode, userID, attendeeNames string) (*models.OrderRecord, error)
 	GetUserOrders(ctx context.Context, userID, userEmail, statusFilter string) ([]models.OrderRecord, error)
 	GetUserOrderByCode(ctx context.Context, code, userID, userEmail string) (*models.OrderRecord, error)
 	GetAllOrders(ctx context.Context, searchQuery, statusFilter string) ([]models.OrderRecord, error)
@@ -87,6 +94,7 @@ type OrderRepository interface {
 	FailPendingOrder(ctx context.Context, orderID string) error
 	ProcessMidtransPaymentUpdate(ctx context.Context, notif *services.MidtransNotification) (*models.OrderRecord, bool, error)
 	ExpireStalePendingOrders(ctx context.Context, gracePeriod time.Duration) (int, error)
+	ExpireStalePendingOrderCodes(ctx context.Context, gracePeriod time.Duration) ([]string, error)
 	GetAdminDashboardMetrics(ctx context.Context) (*models.AdminDashboardMetrics, error)
 	GetAttendanceSummary(ctx context.Context, eventID string) (*models.GateAttendanceSummary, error)
 	GetUserDashboardSummary(ctx context.Context, userID, userEmail string) (*models.UserDashboardSummary, error)
@@ -102,6 +110,7 @@ type RefundRepository interface {
 	GetAllRefunds(ctx context.Context) ([]models.RefundRequestRecord, error)
 	GetUserRefunds(ctx context.Context, userEmail string) ([]models.RefundRequestRecord, error)
 	UpdateRefundStatus(ctx context.Context, refundID, newStatus, adminNote string) (*models.RefundRequestRecord, error)
+	WithdrawRefund(ctx context.Context, orderCode, userID, guestEmail string) (*models.RefundRequestRecord, error)
 	BatchRefundByEventID(ctx context.Context, eventID string) (*models.BatchRefundResult, []models.OrderRecord, error)
 }
 

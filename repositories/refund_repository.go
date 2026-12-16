@@ -310,6 +310,30 @@ func (r *refundRepository) GetUserRefunds(ctx context.Context, userEmail string)
 	return userRefunds, nil
 }
 
+func releaseRefundPromoTx(ctx context.Context, tx *sql.Tx, orderID, promoCode string) error {
+	cleanPromo := strings.ToUpper(strings.TrimSpace(promoCode))
+	if cleanPromo == "" {
+		return nil
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE promotions
+		SET remaining_quota = LEAST(quota, remaining_quota + 1)
+		WHERE UPPER(code) = $1
+	`, cleanPromo); err != nil {
+		return fmt.Errorf("gagal mengembalikan kuota promo saat refund: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM user_promo_usages
+		WHERE order_id = $1
+	`, orderID); err != nil {
+		return fmt.Errorf("gagal menghapus catatan pemakaian promo saat refund: %w", err)
+	}
+
+	return nil
+}
+
 func (r *refundRepository) UpdateRefundStatus(ctx context.Context, refundID, newStatus, adminNote string) (*models.RefundRequestRecord, error) {
 	normalizedStatus := strings.ToUpper(strings.TrimSpace(newStatus))
 	if normalizedStatus != "APPROVED" && normalizedStatus != "REJECTED" && normalizedStatus != "COMPLETED" {
@@ -323,22 +347,26 @@ func (r *refundRepository) UpdateRefundStatus(ctx context.Context, refundID, new
 	defer tx.Rollback()
 
 	// Mengunci baris refund_requests dan orders menggunakan FOR UPDATE untuk mencegah modifikasi konkruen status refund dan penggandaan kuota
-	var orderID, orderCode, userEmail, currentStatus, categoryName, eventID string
+	var orderID, orderCode, userEmail, currentStatus, categoryName, eventID, promoCode string
 	var quantity int
 	var amount float64
 
 	err = tx.QueryRowContext(ctx, `
-		SELECT r.order_id, r.order_code, r.user_email, r.refund_amount, r.status, o.event_id, o.category_name, o.quantity
+		SELECT r.order_id, r.order_code, r.user_email, r.refund_amount, r.status, o.event_id, o.category_name, o.quantity, COALESCE(o.promo_code, '')
 		FROM refund_requests r
 		JOIN orders o ON o.id = r.order_id
 		WHERE r.id = $1
 		FOR UPDATE OF r, o
-	`, refundID).Scan(&orderID, &orderCode, &userEmail, &amount, &currentStatus, &eventID, &categoryName, &quantity)
+	`, refundID).Scan(&orderID, &orderCode, &userEmail, &amount, &currentStatus, &eventID, &categoryName, &quantity, &promoCode)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
 		return nil, fmt.Errorf("gagal mengambil rincian refund: %w", err)
+	}
+
+	if strings.EqualFold(strings.TrimSpace(currentStatus), "WITHDRAWN") || strings.EqualFold(strings.TrimSpace(currentStatus), "REJECTED") {
+		return nil, fmt.Errorf("%w: pengajuan refund berstatus %s tidak dapat diproses lagi", ErrInvalidOrderStatusTransition, currentStatus)
 	}
 
 	_, err = tx.ExecContext(ctx, `
@@ -378,6 +406,10 @@ func (r *refundRepository) UpdateRefundStatus(ctx context.Context, refundID, new
 			`, orderID); err != nil {
 				return nil, fmt.Errorf("gagal melepas nomor kursi pesanan refund: %w", err)
 			}
+
+			if err := releaseRefundPromoTx(ctx, tx, orderID, promoCode); err != nil {
+				return nil, err
+			}
 		}
 	} else if normalizedStatus == "REJECTED" {
 		// Mengembalikan status pesanan ke ISSUED jika permohonan ditolak agar tiket tetap valid dan muncul di dashboard
@@ -401,6 +433,83 @@ func (r *refundRepository) UpdateRefundStatus(ctx context.Context, refundID, new
 		AdminNote:    adminNote,
 		CategoryName: categoryName,
 		Quantity:     quantity,
+		UpdatedAt:    time.Now(),
+	}, nil
+}
+
+func (r *refundRepository) WithdrawRefund(ctx context.Context, orderCode, userID, guestEmail string) (*models.RefundRequestRecord, error) {
+	cleanCode := strings.TrimSpace(orderCode)
+	if cleanCode == "" {
+		return nil, ErrNotFound
+	}
+
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("gagal memulai transaksi pembatalan pengajuan refund: %w", err)
+	}
+	defer tx.Rollback()
+
+	var (
+		refundID, orderID, refundOrderCode, refundEmail, refundStatus string
+		orderUserID, orderEmail, orderStatus                        string
+		refundAmount                                                float64
+	)
+	err = tx.QueryRowContext(ctx, `
+		SELECT r.id, r.order_id, r.order_code, r.user_email, r.refund_amount, r.status,
+		       COALESCE(o.user_id, ''), COALESCE(o.user_email, ''), o.status
+		FROM refund_requests r
+		JOIN orders o ON o.id = r.order_id
+		WHERE LOWER(r.order_code) = LOWER($1) AND r.status != 'OTP_SENT'
+		ORDER BY r.created_at DESC
+		LIMIT 1
+		FOR UPDATE OF r, o
+	`, cleanCode).Scan(&refundID, &orderID, &refundOrderCode, &refundEmail, &refundAmount, &refundStatus, &orderUserID, &orderEmail, &orderStatus)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("gagal mengambil data pengajuan refund: %w", err)
+	}
+
+	cleanUserID := strings.TrimSpace(userID)
+	cleanGuestEmail := strings.TrimSpace(guestEmail)
+	ownsByUser := cleanUserID != "" && (orderUserID == cleanUserID || (cleanGuestEmail != "" && strings.EqualFold(orderEmail, cleanGuestEmail)))
+	ownsByGuestEmail := cleanUserID == "" && strings.TrimSpace(orderUserID) == "" && cleanGuestEmail != "" && strings.EqualFold(orderEmail, cleanGuestEmail)
+	if !ownsByUser && !ownsByGuestEmail {
+		return nil, ErrOrderNotOwned
+	}
+
+	if !strings.EqualFold(strings.TrimSpace(refundStatus), "PENDING") || !strings.EqualFold(strings.TrimSpace(orderStatus), "REFUND_REQUESTED") {
+		return nil, ErrRefundCannotBeWithdrawn
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE refund_requests
+		SET status = 'WITHDRAWN', updated_at = CURRENT_TIMESTAMP
+		WHERE id = $1
+	`, refundID); err != nil {
+		return nil, fmt.Errorf("gagal membatalkan pengajuan refund: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE orders
+		SET status = 'ISSUED'
+		WHERE id = $1
+	`, orderID); err != nil {
+		return nil, fmt.Errorf("gagal mengembalikan status tiket menjadi ISSUED: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("gagal menyimpan pembatalan pengajuan refund: %w", err)
+	}
+
+	return &models.RefundRequestRecord{
+		ID:           refundID,
+		OrderID:      orderID,
+		OrderCode:    refundOrderCode,
+		UserEmail:    refundEmail,
+		RefundAmount: refundAmount,
+		Status:       "WITHDRAWN",
 		UpdatedAt:    time.Now(),
 	}, nil
 }
@@ -526,7 +635,7 @@ func (r *refundRepository) BatchRefundByEventID(ctx context.Context, eventID str
 	}
 
 	rows, err := tx.QueryContext(ctx, `
-		SELECT id, order_code, user_email, user_name, category_name, quantity, total_price, status, COALESCE(checked_in_seats, '')
+		SELECT id, order_code, user_email, user_name, category_name, quantity, total_price, status, COALESCE(checked_in_seats, ''), COALESCE(promo_code, '')
 		FROM orders
 		WHERE event_id = $1
 		FOR UPDATE
@@ -546,12 +655,13 @@ func (r *refundRepository) BatchRefundByEventID(ctx context.Context, eventID str
 		totalPrice     float64
 		status         string
 		checkedInSeats string
+		promoCode      string
 	}
 
 	var candidates []orderCandidate
 	for rows.Next() {
 		var c orderCandidate
-		if err := rows.Scan(&c.id, &c.orderCode, &c.userEmail, &c.userName, &c.categoryName, &c.quantity, &c.totalPrice, &c.status, &c.checkedInSeats); err != nil {
+		if err := rows.Scan(&c.id, &c.orderCode, &c.userEmail, &c.userName, &c.categoryName, &c.quantity, &c.totalPrice, &c.status, &c.checkedInSeats, &c.promoCode); err != nil {
 			return nil, nil, fmt.Errorf("gagal membaca data pesanan: %w", err)
 		}
 		candidates = append(candidates, c)
@@ -612,6 +722,10 @@ func (r *refundRepository) BatchRefundByEventID(ctx context.Context, eventID str
 
 		if _, err := tx.ExecContext(ctx, "UPDATE seats SET status = 'AVAILABLE', order_id = NULL WHERE order_id = $1", c.id); err != nil {
 			return nil, nil, fmt.Errorf("gagal membebaskan kursi order %s: %w", c.orderCode, err)
+		}
+
+		if err := releaseRefundPromoTx(ctx, tx, c.id, c.promoCode); err != nil {
+			return nil, nil, err
 		}
 
 		result.ProcessedCount++

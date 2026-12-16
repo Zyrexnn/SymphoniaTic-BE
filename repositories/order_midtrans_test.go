@@ -3,6 +3,7 @@ package repositories
 import (
 	"context"
 	"database/sql/driver"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -291,19 +292,19 @@ func TestOrderRepository_ExpireStalePendingOrders(t *testing.T) {
 	state := &stubDBState{
 		queryRouter: func(query string, args []driver.Value) stubQueryResult {
 			return stubQueryResult{
-				columns: []string{"id", "event_id", "category_name", "quantity", "promo_code"},
-				rows:    [][]driver.Value{{"ord-stale-1", "evt-1", "VIP Pit", int64(2), "EARLYBIRD"}},
+				columns: []string{"id", "order_code", "event_id", "category_name", "quantity", "promo_code"},
+				rows:    [][]driver.Value{{"ord-stale-1", "SYM-STALE1", "evt-1", "VIP Pit", int64(2), "EARLYBIRD"}},
 			}
 		},
 	}
 
 	repo := NewOrderRepository(newStubDB(t, state))
-	expiredCount, err := repo.ExpireStalePendingOrders(ctx, time.Minute)
+	expiredCodes, err := repo.ExpireStalePendingOrderCodes(ctx, time.Minute)
 	if err != nil {
-		t.Fatalf("ExpireStalePendingOrders gagal: %v", err)
+		t.Fatalf("ExpireStalePendingOrderCodes gagal: %v", err)
 	}
-	if expiredCount != 1 {
-		t.Fatalf("Ekspektasi expiredCount = 1, dapat %d", expiredCount)
+	if len(expiredCodes) != 1 || expiredCodes[0] != "SYM-STALE1" {
+		t.Fatalf("Ekspektasi expiredCodes = [SYM-STALE1], dapat %v", expiredCodes)
 	}
 }
 
@@ -341,4 +342,159 @@ func TestValidateAdminOrderStatusTransition(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestOrderRepository_CancelPendingOrderAndRevertCheckIn(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("CancelPendingOrder melepaskan kursi, kuota tiket, dan kuota promo", func(t *testing.T) {
+		state := &stubDBState{
+			queryRouter: func(query string, args []driver.Value) stubQueryResult {
+				if strings.Contains(query, "FOR UPDATE") {
+					return stubQueryResult{
+						columns: []string{"id", "status", "event_id", "category_name", "quantity", "promo_code", "user_id", "user_email"},
+						rows:    [][]driver.Value{{"ord-can-1", "PENDING_PAYMENT", "evt-1", "VIP Pit", int64(2), "EARLYBIRD", "", "guest@example.com"}},
+					}
+				}
+				return stubQueryResult{
+					columns: orderStubColumns(),
+					rows:    [][]driver.Value{sampleOrderRow("CANCELLED")},
+				}
+			},
+		}
+
+		repo := NewOrderRepository(newStubDB(t, state))
+		updated, err := repo.CancelPendingOrder(ctx, "SYM-CAN1", "", "guest@example.com")
+		if err != nil {
+			t.Fatalf("CancelPendingOrder gagal: %v", err)
+		}
+		if updated == nil || updated.Status != "CANCELLED" {
+			t.Fatalf("Status ekspektasi CANCELLED, dapat: %+v", updated)
+		}
+
+		var releasedSeats, releasedPromo bool
+		for _, c := range state.calls {
+			if strings.Contains(c.query, "UPDATE seats") && strings.Contains(c.query, "AVAILABLE") {
+				releasedSeats = true
+			}
+			if strings.Contains(c.query, "UPDATE promotions") && strings.Contains(c.query, "LEAST(quota") {
+				releasedPromo = true
+			}
+		}
+		if !releasedSeats || !releasedPromo {
+			t.Fatalf("Pembatalan wajib melepas kursi dan promo: seats=%v promo=%v", releasedSeats, releasedPromo)
+		}
+	})
+
+	t.Run("CancelPendingOrder menolak email tidak cocok dan status bukan PENDING_PAYMENT", func(t *testing.T) {
+		stateWrongEmail := &stubDBState{
+			queryRouter: func(query string, args []driver.Value) stubQueryResult {
+				return stubQueryResult{
+					columns: []string{"id", "status", "event_id", "category_name", "quantity", "promo_code", "user_id", "user_email"},
+					rows:    [][]driver.Value{{"ord-can-2", "PENDING_PAYMENT", "evt-1", "VIP Pit", int64(1), "", "", "owner@example.com"}},
+				}
+			},
+		}
+		repo1 := NewOrderRepository(newStubDB(t, stateWrongEmail))
+		if _, err := repo1.CancelPendingOrder(ctx, "SYM-CAN2", "", "other@example.com"); !errors.Is(err, ErrOrderNotOwned) {
+			t.Fatalf("Ekspektasi ErrOrderNotOwned, dapat %v", err)
+		}
+
+		statePaid := &stubDBState{
+			queryRouter: func(query string, args []driver.Value) stubQueryResult {
+				return stubQueryResult{
+					columns: []string{"id", "status", "event_id", "category_name", "quantity", "promo_code", "user_id", "user_email"},
+					rows:    [][]driver.Value{{"ord-can-3", "ISSUED", "evt-1", "VIP Pit", int64(1), "", "", "owner@example.com"}},
+				}
+			},
+		}
+		repo2 := NewOrderRepository(newStubDB(t, statePaid))
+		if _, err := repo2.CancelPendingOrder(ctx, "SYM-CAN3", "", "owner@example.com"); !errors.Is(err, ErrOrderCannotBeCancelled) {
+			t.Fatalf("Ekspektasi ErrOrderCannotBeCancelled, dapat %v", err)
+		}
+
+		// Guest tidak boleh membatalkan pesanan milik akun terdaftar hanya dengan menebak email
+		stateMemberOrder := &stubDBState{
+			queryRouter: func(query string, args []driver.Value) stubQueryResult {
+				return stubQueryResult{
+					columns: []string{"id", "status", "event_id", "category_name", "quantity", "promo_code", "user_id", "user_email"},
+					rows:    [][]driver.Value{{"ord-can-4", "PENDING_PAYMENT", "evt-1", "VIP Pit", int64(1), "", "usr-member-99", "member@example.com"}},
+				}
+			},
+		}
+		repo3 := NewOrderRepository(newStubDB(t, stateMemberOrder))
+		if _, err := repo3.CancelPendingOrder(ctx, "SYM-CAN4", "", "member@example.com"); !errors.Is(err, ErrOrderNotOwned) {
+			t.Fatalf("Guest harus ditolak membatalkan order milik akun terdaftar, dapat %v", err)
+		}
+	})
+}
+
+func TestRefundRepository_PromoRollbackAndWithdraw(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("UpdateRefundStatus APPROVED mengembalikan kuota promo dan menghapus pemakaian promo", func(t *testing.T) {
+		state := &stubDBState{
+			queryRouter: func(query string, args []driver.Value) stubQueryResult {
+				return stubQueryResult{
+					columns: []string{"order_id", "order_code", "user_email", "refund_amount", "status", "event_id", "category_name", "quantity", "promo_code"},
+					rows:    [][]driver.Value{{"ord-ref-1", "SYM-REF1", "buyer@example.com", float64(450000), "PENDING", "evt-1", "VIP Pit", int64(1), "SYMPHONIA10"}},
+				}
+			},
+		}
+		repo := NewRefundRepository(newStubDB(t, state))
+		updated, err := repo.UpdateRefundStatus(ctx, "rf-1", "APPROVED", "Disetujui")
+		if err != nil {
+			t.Fatalf("UpdateRefundStatus gagal: %v", err)
+		}
+		if updated.Status != "APPROVED" {
+			t.Fatalf("Ekspektasi APPROVED, dapat %s", updated.Status)
+		}
+
+		var restoredPromo, deletedUsage bool
+		for _, c := range state.calls {
+			if strings.Contains(c.query, "UPDATE promotions") && strings.Contains(c.query, "remaining_quota") {
+				restoredPromo = true
+			}
+			if strings.Contains(c.query, "DELETE FROM user_promo_usages") {
+				deletedUsage = true
+			}
+		}
+		if !restoredPromo || !deletedUsage {
+			t.Fatalf("Refund APPROVED wajib mengembalikan kuota & hapus usage promo: promo=%v usage=%v", restoredPromo, deletedUsage)
+		}
+	})
+
+	t.Run("WithdrawRefund mengembalikan order ke ISSUED", func(t *testing.T) {
+		state := &stubDBState{
+			queryRouter: func(query string, args []driver.Value) stubQueryResult {
+				return stubQueryResult{
+					columns: []string{"id", "order_id", "order_code", "user_email", "refund_amount", "status", "user_id", "user_email", "order_status"},
+					rows:    [][]driver.Value{{"rf-w-1", "ord-w-1", "SYM-W1", "buyer@example.com", float64(450000), "PENDING", "usr-1", "buyer@example.com", "REFUND_REQUESTED"}},
+				}
+			},
+		}
+		repo := NewRefundRepository(newStubDB(t, state))
+		res, err := repo.WithdrawRefund(ctx, "SYM-W1", "usr-1", "buyer@example.com")
+		if err != nil {
+			t.Fatalf("WithdrawRefund gagal: %v", err)
+		}
+		if res.Status != "WITHDRAWN" {
+			t.Fatalf("Ekspektasi WITHDRAWN, dapat %s", res.Status)
+		}
+	})
+
+	t.Run("UpdateRefundStatus menolak memproses ulang refund berstatus WITHDRAWN", func(t *testing.T) {
+		state := &stubDBState{
+			queryRouter: func(query string, args []driver.Value) stubQueryResult {
+				return stubQueryResult{
+					columns: []string{"order_id", "order_code", "user_email", "refund_amount", "status", "event_id", "category_name", "quantity", "promo_code"},
+					rows:    [][]driver.Value{{"ord-ref-2", "SYM-REF2", "buyer@example.com", float64(450000), "WITHDRAWN", "evt-1", "VIP Pit", int64(1), ""}},
+				}
+			},
+		}
+		repo := NewRefundRepository(newStubDB(t, state))
+		if _, err := repo.UpdateRefundStatus(ctx, "rf-2", "APPROVED", "Stale approve"); !errors.Is(err, ErrInvalidOrderStatusTransition) {
+			t.Fatalf("Ekspektasi ErrInvalidOrderStatusTransition untuk refund WITHDRAWN, dapat %v", err)
+		}
+	})
 }

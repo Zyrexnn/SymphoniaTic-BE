@@ -735,6 +735,176 @@ func (r *orderRepository) CheckInTicket(ctx context.Context, orderCode string, b
 	return &record, nil
 }
 
+func (r *orderRepository) RevertCheckIn(ctx context.Context, orderCode string) (*models.OrderRecord, error) {
+	_, baseOrderCode, _ := parseTicketLookupCode(orderCode)
+	lookupCode := strings.TrimSpace(baseOrderCode)
+	if lookupCode == "" {
+		lookupCode = strings.TrimSpace(orderCode)
+	}
+	if lookupCode == "" {
+		return nil, ErrNotFound
+	}
+
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("gagal memulai transaksi pembatalan check-in: %w", err)
+	}
+	defer tx.Rollback()
+
+	var orderID, currentStatus, checkedInSeats string
+	err = tx.QueryRowContext(ctx, `
+		SELECT id, status, COALESCE(checked_in_seats, '')
+		FROM orders
+		WHERE LOWER(order_code) = LOWER($1)
+		FOR UPDATE
+	`, lookupCode).Scan(&orderID, &currentStatus, &checkedInSeats)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("gagal memeriksa status check-in tiket: %w", err)
+	}
+
+	normStatus := strings.ToUpper(strings.TrimSpace(currentStatus))
+	if normStatus != "CHECKED_IN" && strings.TrimSpace(checkedInSeats) == "" {
+		return nil, ErrTicketNotCheckedIn
+	}
+	if normStatus == "REFUNDED" || normStatus == "CANCELLED" || normStatus == "EXPIRED" {
+		return nil, ErrTicketInvalid
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE orders
+		SET status = 'ISSUED',
+		    checked_in_seats = '',
+		    seat_checkins = '',
+		    checked_in_at = NULL
+		WHERE id = $1
+	`, orderID); err != nil {
+		return nil, fmt.Errorf("gagal membatalkan status check-in tiket: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("gagal menyimpan pembatalan check-in: %w", err)
+	}
+
+	return r.GetOrderByID(ctx, orderID)
+}
+
+func (r *orderRepository) CancelPendingOrder(ctx context.Context, orderCode, userID, guestEmail string) (*models.OrderRecord, error) {
+	cleanCode := strings.TrimSpace(orderCode)
+	if cleanCode == "" {
+		return nil, ErrNotFound
+	}
+
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("gagal memulai transaksi pembatalan pesanan: %w", err)
+	}
+	defer tx.Rollback()
+
+	var (
+		orderID, currentStatus, eventID, categoryName, promoCode string
+		orderUserID, orderEmail                                  string
+		quantity                                                 int
+	)
+	err = tx.QueryRowContext(ctx, `
+		SELECT id, status, event_id, category_name, quantity, COALESCE(promo_code, ''),
+		       COALESCE(user_id, ''), COALESCE(user_email, '')
+		FROM orders
+		WHERE LOWER(order_code) = LOWER($1)
+		FOR UPDATE
+	`, cleanCode).Scan(&orderID, &currentStatus, &eventID, &categoryName, &quantity, &promoCode, &orderUserID, &orderEmail)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("gagal mengunci data pesanan: %w", err)
+	}
+
+	cleanUserID := strings.TrimSpace(userID)
+	cleanGuestEmail := strings.TrimSpace(guestEmail)
+	ownsByUser := cleanUserID != "" && (orderUserID == cleanUserID || (cleanGuestEmail != "" && strings.EqualFold(orderEmail, cleanGuestEmail)))
+	// Pesanan milik akun terdaftar tidak boleh dibatalkan oleh guest tanpa login hanya dengan menebak email
+	ownsByGuestEmail := cleanUserID == "" && strings.TrimSpace(orderUserID) == "" && cleanGuestEmail != "" && strings.EqualFold(orderEmail, cleanGuestEmail)
+	if !ownsByUser && !ownsByGuestEmail {
+		return nil, ErrOrderNotOwned
+	}
+
+	if !strings.EqualFold(strings.TrimSpace(currentStatus), "PENDING_PAYMENT") {
+		return nil, ErrOrderCannotBeCancelled
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE orders
+		SET status = 'CANCELLED', payment_status = 'cancel'
+		WHERE id = $1
+	`, orderID); err != nil {
+		return nil, fmt.Errorf("gagal membatalkan pesanan: %w", err)
+	}
+
+	if err := releaseOrderInventoryTx(ctx, tx, orderID, eventID, categoryName, quantity, promoCode); err != nil {
+		return nil, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("gagal mengonfirmasi pembatalan pesanan: %w", err)
+	}
+
+	return r.GetOrderByID(ctx, orderID)
+}
+
+func (r *orderRepository) UpdateAttendeeNames(ctx context.Context, orderCode, userID, attendeeNames string) (*models.OrderRecord, error) {
+	cleanCode := strings.TrimSpace(orderCode)
+	if cleanCode == "" {
+		return nil, ErrNotFound
+	}
+
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("gagal memulai transaksi pembaruan nama pemegang tiket: %w", err)
+	}
+	defer tx.Rollback()
+
+	var orderID, currentStatus, orderUserID, checkedInSeats string
+	err = tx.QueryRowContext(ctx, `
+		SELECT id, status, COALESCE(user_id, ''), COALESCE(checked_in_seats, '')
+		FROM orders
+		WHERE LOWER(order_code) = LOWER($1)
+		FOR UPDATE
+	`, cleanCode).Scan(&orderID, &currentStatus, &orderUserID, &checkedInSeats)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("gagal mengambil data pesanan: %w", err)
+	}
+
+	if strings.TrimSpace(userID) == "" || orderUserID != strings.TrimSpace(userID) {
+		return nil, ErrOrderNotOwned
+	}
+
+	normStatus := strings.ToUpper(strings.TrimSpace(currentStatus))
+	if normStatus == "CHECKED_IN" || strings.TrimSpace(checkedInSeats) != "" {
+		return nil, fmt.Errorf("%w: nama pemegang tiket tidak dapat diubah setelah check-in", ErrInvalidOrderStatusTransition)
+	}
+	if normStatus != "ISSUED" && normStatus != "VERIFIED" && normStatus != "REMINDED" && normStatus != "PENDING_PAYMENT" {
+		return nil, fmt.Errorf("%w: nama pemegang tiket tidak dapat diubah untuk pesanan berstatus %s", ErrInvalidOrderStatusTransition, normStatus)
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE orders SET attendee_names = $1 WHERE id = $2
+	`, strings.TrimSpace(attendeeNames), orderID); err != nil {
+		return nil, fmt.Errorf("gagal memperbarui nama pemegang tiket: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("gagal menyimpan perubahan nama pemegang tiket: %w", err)
+	}
+
+	return r.GetOrderByID(ctx, orderID)
+}
+
 func (r *orderRepository) GetUserOrders(ctx context.Context, userID, userEmail, statusFilter string) ([]models.OrderRecord, error) {
 	baseQuery := orderWithEventSelect + `
 		WHERE (o.user_id = $1 OR LOWER(o.user_email) = LOWER($2))
@@ -850,7 +1020,7 @@ func releaseOrderInventoryTx(ctx context.Context, tx *sql.Tx, orderID, eventID, 
 	if cleanPromo != "" {
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE promotions
-			SET remaining_quota = remaining_quota + 1
+			SET remaining_quota = LEAST(quota, remaining_quota + 1)
 			WHERE UPPER(code) = $1
 		`, cleanPromo); err != nil {
 			return fmt.Errorf("gagal mengembalikan kuota promo: %w", err)
@@ -1153,16 +1323,21 @@ func (r *orderRepository) ProcessMidtransPaymentUpdate(ctx context.Context, noti
 }
 
 func (r *orderRepository) ExpireStalePendingOrders(ctx context.Context, gracePeriod time.Duration) (int, error) {
+	codes, err := r.ExpireStalePendingOrderCodes(ctx, gracePeriod)
+	return len(codes), err
+}
+
+func (r *orderRepository) ExpireStalePendingOrderCodes(ctx context.Context, gracePeriod time.Duration) ([]string, error) {
 	cutoff := time.Now().Add(-gracePeriod)
 
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, fmt.Errorf("gagal memulai transaksi pembersihan pesanan kedaluwarsa: %w", err)
+		return nil, fmt.Errorf("gagal memulai transaksi pembersihan pesanan kedaluwarsa: %w", err)
 	}
 	defer tx.Rollback()
 
 	rows, err := tx.QueryContext(ctx, `
-		SELECT id, event_id, category_name, quantity, COALESCE(promo_code, '')
+		SELECT id, order_code, event_id, category_name, quantity, COALESCE(promo_code, '')
 		FROM orders
 		WHERE status = 'PENDING_PAYMENT'
 		  AND payment_expired_at IS NOT NULL
@@ -1170,50 +1345,54 @@ func (r *orderRepository) ExpireStalePendingOrders(ctx context.Context, gracePer
 		FOR UPDATE SKIP LOCKED
 	`, cutoff)
 	if err != nil {
-		return 0, fmt.Errorf("gagal mencari pesanan tertunda yang kedaluwarsa: %w", err)
+		return nil, fmt.Errorf("gagal mencari pesanan tertunda yang kedaluwarsa: %w", err)
 	}
 
 	type staleOrder struct {
-		id, eventID, categoryName, promoCode string
-		quantity                             int
+		id, orderCode, eventID, categoryName, promoCode string
+		quantity                                        int
 	}
 	var staleList []staleOrder
 	for rows.Next() {
 		var item staleOrder
-		if err := rows.Scan(&item.id, &item.eventID, &item.categoryName, &item.quantity, &item.promoCode); err != nil {
+		if err := rows.Scan(&item.id, &item.orderCode, &item.eventID, &item.categoryName, &item.quantity, &item.promoCode); err != nil {
 			rows.Close()
-			return 0, fmt.Errorf("gagal membaca pesanan kedaluwarsa: %w", err)
+			return nil, fmt.Errorf("gagal membaca pesanan kedaluwarsa: %w", err)
 		}
 		staleList = append(staleList, item)
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
-		return 0, fmt.Errorf("kesalahan iterasi pesanan kedaluwarsa: %w", err)
+		return nil, fmt.Errorf("kesalahan iterasi pesanan kedaluwarsa: %w", err)
 	}
 	rows.Close()
 
 	if len(staleList) == 0 {
-		return 0, nil
+		return nil, nil
 	}
 
+	expiredCodes := make([]string, 0, len(staleList))
 	for _, item := range staleList {
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE orders
 			SET status = 'EXPIRED', payment_status = 'expire'
 			WHERE id = $1
 		`, item.id); err != nil {
-			return 0, fmt.Errorf("gagal memperbarui pesanan kedaluwarsa %s: %w", item.id, err)
+			return nil, fmt.Errorf("gagal memperbarui pesanan kedaluwarsa %s: %w", item.id, err)
 		}
 		if err := releaseOrderInventoryTx(ctx, tx, item.id, item.eventID, item.categoryName, item.quantity, item.promoCode); err != nil {
-			return 0, err
+			return nil, err
+		}
+		if strings.TrimSpace(item.orderCode) != "" {
+			expiredCodes = append(expiredCodes, item.orderCode)
 		}
 	}
 
 	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("gagal konfirmasi pembersihan pesanan kedaluwarsa: %w", err)
+		return nil, fmt.Errorf("gagal konfirmasi pembersihan pesanan kedaluwarsa: %w", err)
 	}
 
-	return len(staleList), nil
+	return expiredCodes, nil
 }
 
 func (r *orderRepository) GetAdminDashboardMetrics(ctx context.Context) (*models.AdminDashboardMetrics, error) {
