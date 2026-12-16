@@ -142,7 +142,7 @@ func (c *RefundController) RequestRefundOTP(ctx *fiber.Ctx) error {
 
 	otpCode, err := utils.GenerateCryptoOTP()
 	if err != nil {
-		otpCode = fmt.Sprintf("%06d", time.Now().UnixNano()%1000000)
+		return utils.ResponseInternalError(ctx, "Gagal membuat kode verifikasi OTP", err)
 	}
 	expiresAt := time.Now().Add(10 * time.Minute)
 
@@ -223,36 +223,49 @@ func (c *RefundController) SubmitRefund(ctx *fiber.Ctx) error {
 		})
 	}
 
+	if c.orderRepo == nil && database.DB != nil {
+		c.orderRepo = repositories.NewOrderRepository(database.DB)
+	}
+	if c.orderRepo == nil {
+		return ctx.Status(fiber.StatusInternalServerError).JSON(models.APIResponse{
+			Success: false,
+			Message: "Layanan verifikasi pesanan tidak tersedia",
+		})
+	}
+	targetOrder, err := c.orderRepo.GetOrderByCode(ctx.Context(), submitRefundInput.OrderCode)
+	if err != nil {
+		if errors.Is(err, repositories.ErrNotFound) {
+			return ctx.Status(fiber.StatusNotFound).JSON(models.APIResponse{
+				Success: false,
+				Message: "Kode pesanan tidak ditemukan",
+			})
+		}
+		return ctx.Status(fiber.StatusInternalServerError).JSON(models.APIResponse{
+			Success: false,
+			Message: "Gagal memeriksa data pembayaran pesanan",
+			Error:   err.Error(),
+		})
+	}
+	if targetOrder == nil {
+		return ctx.Status(fiber.StatusNotFound).JSON(models.APIResponse{
+			Success: false,
+			Message: "Kode pesanan tidak ditemukan",
+		})
+	}
+	if !strings.EqualFold(targetOrder.UserEmail, submitRefundInput.UserEmail) {
+		return ctx.Status(fiber.StatusUnauthorized).JSON(models.APIResponse{
+			Success: false,
+			Message: "Email tidak cocok dengan pemegang tiket ini",
+		})
+	}
+	if errStatus, errMsg := validateOrderRefundEligibility(targetOrder); errStatus != 0 {
+		return ctx.Status(errStatus).JSON(models.APIResponse{
+			Success: false,
+			Message: errMsg,
+		})
+	}
+
 	if submitRefundInput.UseOriginalPaymentMethod {
-		if c.orderRepo == nil && database.DB != nil {
-			c.orderRepo = repositories.NewOrderRepository(database.DB)
-		}
-		if c.orderRepo == nil {
-			return ctx.Status(fiber.StatusInternalServerError).JSON(models.APIResponse{
-				Success: false,
-				Message: "Layanan verifikasi pesanan tidak tersedia",
-			})
-		}
-		targetOrder, err := c.orderRepo.GetOrderByCode(ctx.Context(), submitRefundInput.OrderCode)
-		if err != nil {
-			if errors.Is(err, repositories.ErrNotFound) {
-				return ctx.Status(fiber.StatusNotFound).JSON(models.APIResponse{
-					Success: false,
-					Message: "Kode pesanan tidak ditemukan",
-				})
-			}
-			return ctx.Status(fiber.StatusInternalServerError).JSON(models.APIResponse{
-				Success: false,
-				Message: "Gagal memeriksa data pembayaran pesanan",
-				Error:   err.Error(),
-			})
-		}
-		if !strings.EqualFold(targetOrder.UserEmail, submitRefundInput.UserEmail) {
-			return ctx.Status(fiber.StatusUnauthorized).JSON(models.APIResponse{
-				Success: false,
-				Message: "Email tidak cocok dengan pemegang tiket ini",
-			})
-		}
 		if !models.IsEWalletPaymentMethod(targetOrder.PaymentMethod) || strings.TrimSpace(targetOrder.PaymentAccount) == "" {
 			return ctx.Status(fiber.StatusBadRequest).JSON(models.APIResponse{
 				Success: false,
@@ -286,6 +299,12 @@ func (c *RefundController) SubmitRefund(ctx *fiber.Ctx) error {
 			return ctx.Status(fiber.StatusUnauthorized).JSON(models.APIResponse{
 				Success: false,
 				Message: "Email tidak cocok dengan permohonan refund",
+			})
+		}
+		if errors.Is(err, repositories.ErrTicketInvalid) {
+			return ctx.Status(fiber.StatusBadRequest).JSON(models.APIResponse{
+				Success: false,
+				Message: "Status tiket tidak memenuhi syarat untuk pengajuan refund",
 			})
 		}
 		if errors.Is(err, repositories.ErrOTPMaxExceed) {

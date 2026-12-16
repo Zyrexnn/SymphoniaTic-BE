@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"log"
 	"strings"
 	"time"
 
@@ -164,6 +163,15 @@ func (r *refundRepository) SubmitRefund(ctx context.Context, input *models.Submi
 
 	if !strings.EqualFold(record.UserEmail, input.UserEmail) {
 		return nil, ErrUnauthorized
+	}
+
+	var orderStatus, checkedInSeats string
+	if err := tx.QueryRowContext(ctx, "SELECT status, COALESCE(checked_in_seats, '') FROM orders WHERE id = $1 FOR UPDATE", record.OrderID).Scan(&orderStatus, &checkedInSeats); err != nil {
+		return nil, fmt.Errorf("gagal memverifikasi status pesanan: %w", err)
+	}
+	normOrderStatus := strings.ToUpper(strings.TrimSpace(orderStatus))
+	if (normOrderStatus != "ISSUED" && normOrderStatus != "VERIFIED" && normOrderStatus != "REMINDED") || strings.TrimSpace(checkedInSeats) != "" {
+		return nil, ErrTicketInvalid
 	}
 
 	// Membatasi toleransi kesalahan OTP maksimal 5 kali untuk mencegah serangan brute force
@@ -334,6 +342,25 @@ func releaseRefundPromoTx(ctx context.Context, tx *sql.Tx, orderID, promoCode st
 	return nil
 }
 
+func validateRefundStatusTransition(currentStatus, targetStatus string) error {
+	curr := strings.ToUpper(strings.TrimSpace(currentStatus))
+	target := strings.ToUpper(strings.TrimSpace(targetStatus))
+	switch target {
+	case "APPROVED", "REJECTED":
+		if curr != "PENDING" {
+			return fmt.Errorf("%w: pengajuan refund berstatus %s tidak dapat diubah menjadi %s", ErrInvalidOrderStatusTransition, curr, target)
+		}
+		return nil
+	case "COMPLETED":
+		if curr != "APPROVED" && curr != "COMPLETED" {
+			return fmt.Errorf("%w: pengajuan refund berstatus %s tidak dapat diubah menjadi %s", ErrInvalidOrderStatusTransition, curr, target)
+		}
+		return nil
+	default:
+		return fmt.Errorf("%w: status refund tidak valid: %s", ErrInvalidOrderStatusTransition, targetStatus)
+	}
+}
+
 func (r *refundRepository) UpdateRefundStatus(ctx context.Context, refundID, newStatus, adminNote string) (*models.RefundRequestRecord, error) {
 	normalizedStatus := strings.ToUpper(strings.TrimSpace(newStatus))
 	if normalizedStatus != "APPROVED" && normalizedStatus != "REJECTED" && normalizedStatus != "COMPLETED" {
@@ -365,8 +392,8 @@ func (r *refundRepository) UpdateRefundStatus(ctx context.Context, refundID, new
 		return nil, fmt.Errorf("gagal mengambil rincian refund: %w", err)
 	}
 
-	if strings.EqualFold(strings.TrimSpace(currentStatus), "WITHDRAWN") || strings.EqualFold(strings.TrimSpace(currentStatus), "REJECTED") {
-		return nil, fmt.Errorf("%w: pengajuan refund berstatus %s tidak dapat diproses lagi", ErrInvalidOrderStatusTransition, currentStatus)
+	if err := validateRefundStatusTransition(currentStatus, normalizedStatus); err != nil {
+		return nil, err
 	}
 
 	_, err = tx.ExecContext(ctx, `
@@ -386,17 +413,8 @@ func (r *refundRepository) UpdateRefundStatus(ctx context.Context, refundID, new
 
 		// Pengembalian kuota tiket hanya dilakukan jika status refund bertransisi dari PENDING guna mencegah bug penggandaan kuota saat status diubah dari APPROVED ke COMPLETED
 		if currentStatus == "PENDING" {
-			res, err := tx.ExecContext(ctx, `
-				UPDATE ticket_categories
-				SET remaining_quota = remaining_quota + $1
-				WHERE event_id = $2 AND name = $3
-			`, quantity, eventID, categoryName)
-			if err != nil {
+			if err := releaseCategoryQuotaTx(ctx, tx, orderID, eventID, categoryName, quantity); err != nil {
 				return nil, fmt.Errorf("gagal mengembalikan kuota tiket: %w", err)
-			}
-			rowsAffected, err := res.RowsAffected()
-			if err == nil && rowsAffected == 0 {
-				log.Printf("Peringatan: Kategori tiket %s pada event %s tidak ditemukan saat pengembalian kuota refund %s", categoryName, eventID, refundID)
 			}
 
 			if _, err := tx.ExecContext(ctx, `
@@ -521,10 +539,10 @@ func (r *refundRepository) SubmitDirectUserRefund(ctx context.Context, order *mo
 	}
 	defer tx.Rollback()
 
-	var currentOrderStatus string
+	var currentOrderStatus, checkedInSeats string
 	err = tx.QueryRowContext(ctx, `
-		SELECT status FROM orders WHERE id = $1 FOR UPDATE
-	`, order.ID).Scan(&currentOrderStatus)
+		SELECT status, COALESCE(checked_in_seats, '') FROM orders WHERE id = $1 FOR UPDATE
+	`, order.ID).Scan(&currentOrderStatus, &checkedInSeats)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
@@ -536,7 +554,7 @@ func (r *refundRepository) SubmitDirectUserRefund(ctx context.Context, order *mo
 	if upperOrderStatus == "REFUND_REQUESTED" || upperOrderStatus == "REFUNDED" {
 		return nil, ErrRefundAlreadyExists
 	}
-	if upperOrderStatus != "ISSUED" && upperOrderStatus != "VERIFIED" && upperOrderStatus != "REMINDED" {
+	if (upperOrderStatus != "ISSUED" && upperOrderStatus != "VERIFIED" && upperOrderStatus != "REMINDED") || strings.TrimSpace(checkedInSeats) != "" {
 		return nil, ErrTicketInvalid
 	}
 
@@ -712,11 +730,7 @@ func (r *refundRepository) BatchRefundByEventID(ctx context.Context, eventID str
 			return nil, nil, fmt.Errorf("gagal memperbarui status order %s menjadi REFUNDED: %w", c.orderCode, err)
 		}
 
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE ticket_categories
-			SET remaining_quota = remaining_quota + $1
-			WHERE event_id = $2 AND name = $3
-		`, c.quantity, eventID, c.categoryName); err != nil {
+		if err := releaseCategoryQuotaTx(ctx, tx, c.id, eventID, c.categoryName, c.quantity); err != nil {
 			return nil, nil, fmt.Errorf("gagal mengembalikan kuota tiket order %s: %w", c.orderCode, err)
 		}
 

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -324,7 +325,14 @@ func TestRefundController_SubmitRefund(t *testing.T) {
 				}, nil
 			},
 		}
-		mockOrderRepo := &repositories.MockOrderRepository{}
+		mockOrderRepo := &repositories.MockOrderRepository{
+			GetOrderByCodeFunc: func(ctx context.Context, code string) (*models.OrderRecord, error) {
+				return &models.OrderRecord{
+					ID: "ord-123456", OrderCode: code, UserEmail: "user@example.com",
+					Status: "ISSUED", Date: "31 Desember 2099", EventTime: "19:00 WIB", EventStatus: "SCHEDULED",
+				}, nil
+			},
+		}
 
 		app := setupRefundControllerTest(mockRefundRepo, mockOrderRepo)
 		payload := models.SubmitRefundInput{
@@ -364,7 +372,14 @@ func TestRefundController_SubmitRefund(t *testing.T) {
 				return nil, repositories.ErrOTPInvalid
 			},
 		}
-		mockOrderRepo := &repositories.MockOrderRepository{}
+		mockOrderRepo := &repositories.MockOrderRepository{
+			GetOrderByCodeFunc: func(ctx context.Context, code string) (*models.OrderRecord, error) {
+				return &models.OrderRecord{
+					ID: "ord-123456", OrderCode: code, UserEmail: "user@example.com",
+					Status: "ISSUED", Date: "31 Desember 2099", EventTime: "19:00 WIB", EventStatus: "SCHEDULED",
+				}, nil
+			},
+		}
 
 		app := setupRefundControllerTest(mockRefundRepo, mockOrderRepo)
 		payload := models.SubmitRefundInput{
@@ -418,7 +433,14 @@ func TestRefundController_SubmitRefund(t *testing.T) {
 				return nil, repositories.ErrOTPMaxExceed
 			},
 		}
-		mockOrderRepo := &repositories.MockOrderRepository{}
+		mockOrderRepo := &repositories.MockOrderRepository{
+			GetOrderByCodeFunc: func(ctx context.Context, code string) (*models.OrderRecord, error) {
+				return &models.OrderRecord{
+					ID: "ord-123456", OrderCode: code, UserEmail: "user@example.com",
+					Status: "ISSUED", Date: "31 Desember 2099", EventTime: "19:00 WIB", EventStatus: "SCHEDULED",
+				}, nil
+			},
+		}
 
 		app := setupRefundControllerTest(mockRefundRepo, mockOrderRepo)
 		payload := models.SubmitRefundInput{
@@ -456,7 +478,14 @@ func TestRefundController_SubmitRefund(t *testing.T) {
 				return nil, &repositories.ErrOTPWrongCode{RemainingAttempts: 3}
 			},
 		}
-		mockOrderRepo := &repositories.MockOrderRepository{}
+		mockOrderRepo := &repositories.MockOrderRepository{
+			GetOrderByCodeFunc: func(ctx context.Context, code string) (*models.OrderRecord, error) {
+				return &models.OrderRecord{
+					ID: "ord-123456", OrderCode: code, UserEmail: "user@example.com",
+					Status: "ISSUED", Date: "31 Desember 2099", EventTime: "19:00 WIB", EventStatus: "SCHEDULED",
+				}, nil
+			},
+		}
 
 		app := setupRefundControllerTest(mockRefundRepo, mockOrderRepo)
 		payload := models.SubmitRefundInput{
@@ -487,6 +516,38 @@ func TestRefundController_SubmitRefund(t *testing.T) {
 			t.Fatalf("Pesan respons tidak sesuai: dapat %s", apiResp.Message)
 		}
 	})
+}
+
+func TestRefundController_SubmitRefundRevalidatesEligibility(t *testing.T) {
+	mockOrderRepo := &repositories.MockOrderRepository{
+		GetOrderByCodeFunc: func(ctx context.Context, code string) (*models.OrderRecord, error) {
+			return &models.OrderRecord{
+				ID: "ord-old", OrderCode: code, UserEmail: "user@example.com",
+				Status: "ISSUED", Date: "01 Januari 2020", EventTime: "19:00 WIB", EventStatus: "SCHEDULED",
+			}, nil
+		},
+	}
+	submitCalled := false
+	mockRefundRepo := &repositories.MockRefundRepository{
+		SubmitRefundFunc: func(ctx context.Context, input *models.SubmitRefundInput) (*models.RefundRequestRecord, error) {
+			submitCalled = true
+			return &models.RefundRequestRecord{ID: "rf-1", Status: "PENDING"}, nil
+		},
+	}
+	app := setupRefundControllerTest(mockRefundRepo, mockOrderRepo)
+	body := `{"orderCode":"SYM-OLD","userEmail":"user@example.com","otpCode":"123456","bankName":"Bank BCA","accountNumber":"123","accountHolder":"User"}`
+	req := httptest.NewRequest("POST", "/api/v1/refunds/submit", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := app.Test(req, -1)
+	if err != nil {
+		t.Fatalf("request gagal: %v", err)
+	}
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("ekspektasi 400, dapat %d", resp.StatusCode)
+	}
+	if submitCalled {
+		t.Fatal("repo SubmitRefund tidak boleh dipanggil untuk order tidak layak")
+	}
 }
 
 func TestRefundController_GetRefundStatus(t *testing.T) {
