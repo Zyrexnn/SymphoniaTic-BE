@@ -119,6 +119,7 @@ func initSchema() {
 	ALTER TABLE events ADD COLUMN IF NOT EXISTS status_updated_at TIMESTAMP WITH TIME ZONE DEFAULT NULL;
 
 	ALTER TABLE orders ADD COLUMN IF NOT EXISTS user_id VARCHAR(64) DEFAULT '';
+	ALTER TABLE orders ADD COLUMN IF NOT EXISTS category_id VARCHAR(64) DEFAULT '';
 	ALTER TABLE orders ADD COLUMN IF NOT EXISTS promo_code VARCHAR(50) DEFAULT '';
 	ALTER TABLE orders ADD COLUMN IF NOT EXISTS discount_amount NUMERIC(12, 2) DEFAULT 0;
 	ALTER TABLE orders ADD COLUMN IF NOT EXISTS seat_numbers VARCHAR(255) DEFAULT '';
@@ -345,6 +346,13 @@ func initSchema() {
 	CREATE INDEX IF NOT EXISTS idx_email_broadcasts_created_at ON email_broadcasts(created_at DESC);
 	CREATE INDEX IF NOT EXISTS idx_email_broadcasts_target_event ON email_broadcasts(target_event_id);
 	CREATE INDEX IF NOT EXISTS idx_broadcast_recipients_bcast_status ON email_broadcast_recipients(broadcast_id, status);
+
+	CREATE TABLE IF NOT EXISTS email_unsubscribes (
+		email VARCHAR(255) PRIMARY KEY,
+		token VARCHAR(64) UNIQUE NOT NULL,
+		opted_out BOOLEAN NOT NULL DEFAULT FALSE,
+		updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+	);
 	`
 
 	_, err := DB.Exec(schemaQuery)
