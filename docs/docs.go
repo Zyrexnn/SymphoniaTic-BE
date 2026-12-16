@@ -1435,6 +1435,97 @@ const docTemplate = `{
                 }
             }
         },
+        "/orders/{orderCode}/sync-payment": {
+            "post": {
+                "description": "Memeriksa status pembayaran terbaru langsung ke server Midtrans agar transaksi tetap terverifikasi di lingkungan lokal maupun saat webhook tertunda.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Public - Payments"
+                ],
+                "summary": "Sinkronisasi status pembayaran pesanan dari Midtrans",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Order Code (misal: SYM-XXXXXX)",
+                        "name": "orderCode",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Status pembayaran pesanan terbaru",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/models.APIResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/models.OrderRecord"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Kode pesanan wajib diisi",
+                        "schema": {
+                            "$ref": "#/definitions/models.APIResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Pesanan tidak ditemukan",
+                        "schema": {
+                            "$ref": "#/definitions/models.APIResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/payments/midtrans/notification": {
+            "post": {
+                "description": "Memverifikasi signature SHA-512 Midtrans secara idempoten lalu memperbarui status pesanan, melepas inventori jika kedaluwarsa/dibatalkan, atau menerbitkan E-Ticket saat lunas.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Public - Payments"
+                ],
+                "summary": "Menerima webhook notifikasi pembayaran Midtrans",
+                "responses": {
+                    "200": {
+                        "description": "Notifikasi berhasil diproses",
+                        "schema": {
+                            "$ref": "#/definitions/models.APIResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Payload notifikasi tidak valid",
+                        "schema": {
+                            "$ref": "#/definitions/models.APIResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Signature Midtrans tidak valid",
+                        "schema": {
+                            "$ref": "#/definitions/models.APIResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/promos/active": {
             "get": {
                 "description": "Mengembalikan daftar kode promo aktif yang masih memiliki kuota dan berada dalam periode berlaku.",
@@ -2548,10 +2639,19 @@ const docTemplate = `{
                 "id": {
                     "type": "string"
                 },
+                "midtransPaymentType": {
+                    "type": "string"
+                },
+                "midtransTransactionId": {
+                    "type": "string"
+                },
                 "openGate": {
                     "type": "string"
                 },
                 "orderCode": {
+                    "type": "string"
+                },
+                "paidAt": {
                     "type": "string"
                 },
                 "paymentAccount": {
@@ -2560,7 +2660,13 @@ const docTemplate = `{
                 "paymentAccountHolder": {
                     "type": "string"
                 },
+                "paymentExpiredAt": {
+                    "type": "string"
+                },
                 "paymentMethod": {
+                    "type": "string"
+                },
+                "paymentStatus": {
                     "type": "string"
                 },
                 "promoCode": {
@@ -2573,6 +2679,12 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "seatNumbers": {
+                    "type": "string"
+                },
+                "snapRedirectUrl": {
+                    "type": "string"
+                },
+                "snapToken": {
                     "type": "string"
                 },
                 "status": {

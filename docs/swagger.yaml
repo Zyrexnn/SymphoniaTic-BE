@@ -304,15 +304,25 @@ definitions:
         type: string
       id:
         type: string
+      midtransPaymentType:
+        type: string
+      midtransTransactionId:
+        type: string
       openGate:
         type: string
       orderCode:
+        type: string
+      paidAt:
         type: string
       paymentAccount:
         type: string
       paymentAccountHolder:
         type: string
+      paymentExpiredAt:
+        type: string
       paymentMethod:
+        type: string
+      paymentStatus:
         type: string
       promoCode:
         type: string
@@ -321,6 +331,10 @@ definitions:
       quantity:
         type: integer
       seatNumbers:
+        type: string
+      snapRedirectUrl:
+        type: string
+      snapToken:
         type: string
       status:
         type: string
@@ -1598,6 +1612,67 @@ paths:
       summary: Membeli tiket / Membuat pesanan
       tags:
       - Public - Orders
+  /orders/{orderCode}/sync-payment:
+    post:
+      consumes:
+      - application/json
+      description: Memeriksa status pembayaran terbaru langsung ke server Midtrans
+        agar transaksi tetap terverifikasi di lingkungan lokal maupun saat webhook
+        tertunda.
+      parameters:
+      - description: 'Order Code (misal: SYM-XXXXXX)'
+        in: path
+        name: orderCode
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Status pembayaran pesanan terbaru
+          schema:
+            allOf:
+            - $ref: '#/definitions/models.APIResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/models.OrderRecord'
+              type: object
+        "400":
+          description: Kode pesanan wajib diisi
+          schema:
+            $ref: '#/definitions/models.APIResponse'
+        "404":
+          description: Pesanan tidak ditemukan
+          schema:
+            $ref: '#/definitions/models.APIResponse'
+      summary: Sinkronisasi status pembayaran pesanan dari Midtrans
+      tags:
+      - Public - Payments
+  /payments/midtrans/notification:
+    post:
+      consumes:
+      - application/json
+      description: Memverifikasi signature SHA-512 Midtrans secara idempoten lalu
+        memperbarui status pesanan, melepas inventori jika kedaluwarsa/dibatalkan,
+        atau menerbitkan E-Ticket saat lunas.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Notifikasi berhasil diproses
+          schema:
+            $ref: '#/definitions/models.APIResponse'
+        "400":
+          description: Payload notifikasi tidak valid
+          schema:
+            $ref: '#/definitions/models.APIResponse'
+        "403":
+          description: Signature Midtrans tidak valid
+          schema:
+            $ref: '#/definitions/models.APIResponse'
+      summary: Menerima webhook notifikasi pembayaran Midtrans
+      tags:
+      - Public - Payments
   /promos/active:
     get:
       description: Mengembalikan daftar kode promo aktif yang masih memiliki kuota
