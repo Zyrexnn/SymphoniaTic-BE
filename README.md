@@ -48,7 +48,9 @@ be/
 │   └── main_test.go            # Pengujian segregasi otorisasi RBAC & rate limiter
 ├── config/
 │   ├── config.go               # Loader konfigurasi terpusat (.env + validasi startup)
-│   └── config_test.go          # Pengujian parsing konfigurasi
+│   ├── config_test.go          # Pengujian parsing konfigurasi
+│   ├── runtime_policy.go       # Helper kebijakan waktu, TTL OTP/JWT, & batas tiket dinamis
+│   └── runtime_policy_test.go  # Pengujian nilai default, override env, & fallback invalid
 ├── controllers/                # HTTP handlers per domain (validasi input, auth context, APIResponse)
 │   ├── admin_controller.go     # AdminLogin, GetAdminMe, GetAdminDashboardMetrics, UploadImage
 │   ├── auth.go                 # Registrasi OTP, login password/OTP, lupa password, /auth/me
@@ -113,6 +115,12 @@ Schema database (15 tabel) dan seed data awal (3 konser, 9 kategori tiket, promo
 psql -h localhost -U symphoniatic -d symphoniatic_db -f setup.sql
 ```
 
+### 4. Opsional: Seed Data Sample Dev & Mobile Testing
+Untuk mengisi data pengujian lokal yang idempoten (2 akun member terverifikasi `tester1@symphoniatic.id` & `tester2@symphoniatic.id` dengan password `Tester123!`, konser hari ini & H+14, kursi tersinkron, serta sample order `SYM-DEVPND`, `SYM-DEVQR1`, `SYM-DEVQR2`, `SYM-DEVREF`):
+```bash
+docker compose exec -T db psql -U symphoniatic -d symphoniatic_db < seed_dev.sql
+```
+
 ### Build Script & Docker
 - **Linux / macOS (`Makefile`)**: `make test`, `make test-race`, `make build`, `make run`, `make tidy`, `make clean`
 - **Windows (`build.ps1`)**: `.\build.ps1 test`, `.\build.ps1 test-race`, `.\build.ps1 build`, `.\build.ps1 run`
@@ -141,6 +149,22 @@ psql -h localhost -U symphoniatic -d symphoniatic_db -f setup.sql
 | `MIDTRANS_SERVER_KEY`, `MIDTRANS_CLIENT_KEY`, `MIDTRANS_SIGNATURE_SECRET_KEY` | *(kosong)* | Kredensial Midtrans Snap & verifikasi webhook |
 | `MIDTRANS_EXPIRY_MINUTES` | `15` | Batas waktu pembayaran transaksi `PENDING_PAYMENT` (menit) |
 | `ALLOW_SANDBOX_SIMULATION` | `false` | Set `true` (bersama `PUBLIC_ALLOW_SANDBOX_SIMULATION=true` di FE) saat non-produksi untuk mengaktifkan endpoint simulasi lokal |
+| `EVENT_COMPLETION_GRACE_HOURS` | `6` | Grace period (jam) setelah jam mulai konser sebelum check-in ditolak dan scheduler menandai `COMPLETED` |
+| `REFUND_CUTOFF_HOURS` | `24` | Batas minimal (jam) sebelum konser untuk pengajuan refund normal |
+| `AUTH_OTP_TTL_MINUTES` / `REFUND_OTP_TTL_MINUTES` / `RESET_TOKEN_TTL_MINUTES` | `5` / `10` / `15` | Masa berlaku OTP autentikasi, OTP refund, dan token reset password (menit) |
+| `JWT_EXPIRY_HOURS` | `24` | Masa berlaku JWT sesi pengguna (jam) |
+| `MAX_TICKETS_PER_ORDER` / `MAX_GUEST_TICKETS_PER_ORDER` | `4` / `2` | Batas maksimal tiket per pesanan untuk member login dan guest |
+
+---
+
+## Integrasi Aplikasi Mobile
+
+Server Go mendengarkan pada `0.0.0.0:8082` sehingga klien mobile dapat terhubung langsung ke `/api/v1`:
+- **Android Emulator**: `http://10.0.2.2:8082/api/v1`
+- **iOS Simulator**: `http://localhost:8082/api/v1`
+- **Perangkat Fisik (Wi-Fi/LAN sama)**: `http://<IP_LAN_HOST>:8082/api/v1`
+
+Pastikan setiap request terautentikasi menyertakan header `Authorization: Bearer <jwt_token>`. Untuk pengujian pembayaran Midtrans Snap dari perangkat lokal/emulator, gunakan `snapRedirectUrl` dari respons `POST /api/v1/orders` lalu panggil `POST /api/v1/orders/:orderCode/sync-payment` (atau `/sandbox-simulate` saat mode simulasi aktif) untuk menyinkronkan status ke `ISSUED`.
 
 ---
 
