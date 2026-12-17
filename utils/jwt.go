@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Zyrexnn/SymphoniaTic-be/config"
 	"github.com/golang-jwt/jwt/v5"
 )
 
@@ -58,7 +59,7 @@ func GenerateUserToken(userID, email, role string) (string, error) {
 		Email:  email,
 		Role:   role,
 		RegisteredClaims: jwt.RegisteredClaims{
-			ExpiresAt: jwt.NewNumericDate(time.Now().Add(24 * time.Hour)),
+			ExpiresAt: jwt.NewNumericDate(time.Now().Add(config.JWTExpiryDuration())),
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
 			Subject:   userID,
 		},
@@ -101,7 +102,7 @@ func GeneratePasswordResetToken(email string, tokenIDs ...string) (string, error
 		Purpose: "RESET_PASSWORD",
 		RegisteredClaims: jwt.RegisteredClaims{
 			ID:        tokenID,
-			ExpiresAt: jwt.NewNumericDate(time.Now().Add(15 * time.Minute)),
+			ExpiresAt: jwt.NewNumericDate(time.Now().Add(config.ResetTokenTTL())),
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
 		},
 	}

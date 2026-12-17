@@ -1642,3 +1642,80 @@ func TestRefundController_DynamicDestination(t *testing.T) {
 		}
 	})
 }
+
+func TestRefundController_DynamicRefundCutoffAndOTPTTL(t *testing.T) {
+	t.Setenv("REFUND_CUTOFF_HOURS", "12")
+	t.Setenv("REFUND_OTP_TTL_MINUTES", "15")
+
+	wib := time.FixedZone("WIB", 7*3600)
+
+	t.Run("Menolak pengajuan refund ketika jarak konser di bawah REFUND_CUTOFF_HOURS", func(t *testing.T) {
+		nearConcert := time.Now().In(wib).Add(10 * time.Hour)
+		mockOrderRepo := &repositories.MockOrderRepository{
+			GetOrderByCodeFunc: func(ctx context.Context, code string) (*models.OrderRecord, error) {
+				return &models.OrderRecord{
+					ID:         "ord-near",
+					OrderCode:  code,
+					UserEmail:  "user@example.com",
+					TotalPrice: 500000,
+					Status:     "ISSUED",
+					Date:       nearConcert.Format("2006-01-02"),
+					EventTime:  nearConcert.Format("15:04") + " WIB",
+				}, nil
+			},
+		}
+		app := setupRefundControllerTest(&repositories.MockRefundRepository{}, mockOrderRepo)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/refunds/request-otp", strings.NewReader(`{"orderCode":"SYM-NEAR","userEmail":"user@example.com"}`))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := app.Test(req, -1)
+		if err != nil {
+			t.Fatalf("request gagal: %v", err)
+		}
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("ekspektasi 400 untuk konser 10 jam lagi (cutoff 12 jam), dapat %d", resp.StatusCode)
+		}
+		var apiResp models.APIResponse
+		_ = json.NewDecoder(resp.Body).Decode(&apiResp)
+		if !strings.Contains(apiResp.Message, "maksimal 12 jam") {
+			t.Fatalf("pesan error harus mencerminkan cutoff dinamis 12 jam, dapat: %s", apiResp.Message)
+		}
+	})
+
+	t.Run("Mengizinkan pengajuan refund di atas REFUND_CUTOFF_HOURS dan menerapkan REFUND_OTP_TTL_MINUTES", func(t *testing.T) {
+		okConcert := time.Now().In(wib).Add(18 * time.Hour)
+		var capturedExpiry time.Time
+		mockOrderRepo := &repositories.MockOrderRepository{
+			GetOrderByCodeFunc: func(ctx context.Context, code string) (*models.OrderRecord, error) {
+				return &models.OrderRecord{
+					ID:         "ord-ok",
+					OrderCode:  code,
+					UserEmail:  "user@example.com",
+					TotalPrice: 500000,
+					Status:     "ISSUED",
+					Date:       okConcert.Format("2006-01-02"),
+					EventTime:  okConcert.Format("15:04") + " WIB",
+				}, nil
+			},
+		}
+		mockRefundRepo := &repositories.MockRefundRepository{
+			RequestRefundOTPFunc: func(ctx context.Context, orderCode, userEmail, otpCode string, expiresAt time.Time, refundAmount float64, orderID string) error {
+				capturedExpiry = expiresAt
+				return nil
+			},
+		}
+		app := setupRefundControllerTest(mockRefundRepo, mockOrderRepo)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/refunds/request-otp", strings.NewReader(`{"orderCode":"SYM-OK18","userEmail":"user@example.com"}`))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := app.Test(req, -1)
+		if err != nil {
+			t.Fatalf("request gagal: %v", err)
+		}
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("ekspektasi 200 untuk konser 18 jam lagi (cutoff 12 jam), dapat %d", resp.StatusCode)
+		}
+		remaining := time.Until(capturedExpiry)
+		if remaining < 14*time.Minute || remaining > 16*time.Minute {
+			t.Fatalf("ekspektasi OTP TTL sekitar 15 menit, dapat %v", remaining)
+		}
+	})
+}

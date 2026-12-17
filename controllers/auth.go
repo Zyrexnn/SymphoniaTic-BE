@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Zyrexnn/SymphoniaTic-be/config"
 	"github.com/Zyrexnn/SymphoniaTic-be/database"
 	"github.com/Zyrexnn/SymphoniaTic-be/models"
 	"github.com/Zyrexnn/SymphoniaTic-be/services"
@@ -55,7 +56,7 @@ func IssueOTP(email, name, purpose string) error {
 	}
 
 	otpID := "otp-" + uuid.New().String()
-	otpExpiresAt := time.Now().Add(OTPTTL)
+	otpExpiresAt := time.Now().Add(config.AuthOTPTTL())
 
 	_, err = database.DB.Exec(`
 		INSERT INTO auth_otps (id, email, otp_code, purpose, attempts, is_used, expires_at)
@@ -429,7 +430,7 @@ func VerifyForgotPasswordOTP(ctx *fiber.Ctx) error {
 	_, err = database.DB.Exec(`
 		INSERT INTO auth_otps (id, email, otp_code, purpose, attempts, is_used, expires_at)
 		VALUES ($1, $2, $3, 'RESET_TOKEN', 0, FALSE, $4)
-	`, tokenID, forgotPwdVerifyReq.Email, tokenID, time.Now().Add(15*time.Minute))
+	`, tokenID, forgotPwdVerifyReq.Email, tokenID, time.Now().Add(config.ResetTokenTTL()))
 	if err != nil {
 		return utils.ResponseInternalError(ctx, "Gagal membuat sesi reset kata sandi.", err)
 	}

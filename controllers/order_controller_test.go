@@ -1401,4 +1401,73 @@ func TestOrderController_CreateOrderRejectsInvalidBearerToken(t *testing.T) {
 	}
 }
 
+func TestOrderController_DynamicTicketLimits(t *testing.T) {
+	t.Setenv("MAX_TICKETS_PER_ORDER", "6")
+	t.Setenv("MAX_GUEST_TICKETS_PER_ORDER", "3")
+
+	mockRepo := &repositories.MockOrderRepository{
+		CreateOrderFunc: func(ctx context.Context, req *models.CreateOrderRequest, userID string) (*models.OrderRecord, error) {
+			return &models.OrderRecord{
+				ID:        "ord-dyn",
+				OrderCode: "SYM-DYN01",
+				Quantity:  req.Quantity,
+				Status:    "ISSUED",
+			}, nil
+		},
+	}
+	app := setupOrderControllerTest(mockRepo)
+
+	guestRejectReq := httptest.NewRequest(http.MethodPost, "/api/v1/orders", strings.NewReader(`{"userName":"Tamu","userEmail":"tamu@example.com","ticketCategoryId":"cat-1","quantity":4,"paymentMethod":"BCA_VA"}`))
+	guestRejectReq.Header.Set("Content-Type", "application/json")
+	guestRejectResp, err := app.Test(guestRejectReq, -1)
+	if err != nil {
+		t.Fatalf("request gagal: %v", err)
+	}
+	if guestRejectResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("ekspektasi 400 untuk tamu 4 tiket (batas 3), dapat %d", guestRejectResp.StatusCode)
+	}
+	var guestRejectBody models.APIResponse
+	_ = json.NewDecoder(guestRejectResp.Body).Decode(&guestRejectBody)
+	if !strings.Contains(guestRejectBody.Message, "maksimal 3 tiket") || !strings.Contains(guestRejectBody.Message, "hingga 6 tiket") {
+		t.Fatalf("pesan batas tamu dinamis tidak sesuai: %s", guestRejectBody.Message)
+	}
+
+	guestOKReq := httptest.NewRequest(http.MethodPost, "/api/v1/orders", strings.NewReader(`{"userName":"Tamu","userEmail":"tamu@example.com","ticketCategoryId":"cat-1","quantity":3,"paymentMethod":"BCA_VA"}`))
+	guestOKReq.Header.Set("Content-Type", "application/json")
+	guestOKResp, err := app.Test(guestOKReq, -1)
+	if err != nil {
+		t.Fatalf("request gagal: %v", err)
+	}
+	if guestOKResp.StatusCode != http.StatusCreated {
+		t.Fatalf("ekspektasi 201 untuk tamu 3 tiket (batas 3), dapat %d", guestOKResp.StatusCode)
+	}
+
+	userToken, err := utils.GenerateUserToken("usr-dyn-1", "member@example.com", "USER")
+	if err != nil {
+		t.Fatalf("gagal membuat token user: %v", err)
+	}
+
+	memberOKReq := httptest.NewRequest(http.MethodPost, "/api/v1/orders", strings.NewReader(`{"userName":"Member","userEmail":"member@example.com","ticketCategoryId":"cat-1","quantity":6,"paymentMethod":"BCA_VA"}`))
+	memberOKReq.Header.Set("Content-Type", "application/json")
+	memberOKReq.Header.Set("Authorization", "Bearer "+userToken)
+	memberOKResp, err := app.Test(memberOKReq, -1)
+	if err != nil {
+		t.Fatalf("request gagal: %v", err)
+	}
+	if memberOKResp.StatusCode != http.StatusCreated {
+		t.Fatalf("ekspektasi 201 untuk member 6 tiket (batas 6), dapat %d", memberOKResp.StatusCode)
+	}
+
+	memberRejectReq := httptest.NewRequest(http.MethodPost, "/api/v1/orders", strings.NewReader(`{"userName":"Member","userEmail":"member@example.com","ticketCategoryId":"cat-1","quantity":7,"paymentMethod":"BCA_VA"}`))
+	memberRejectReq.Header.Set("Content-Type", "application/json")
+	memberRejectReq.Header.Set("Authorization", "Bearer "+userToken)
+	memberRejectResp, err := app.Test(memberRejectReq, -1)
+	if err != nil {
+		t.Fatalf("request gagal: %v", err)
+	}
+	if memberRejectResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("ekspektasi 400 untuk member 7 tiket (batas 6), dapat %d", memberRejectResp.StatusCode)
+	}
+}
+
 var _ = services.ErrMidtransNotConfigured

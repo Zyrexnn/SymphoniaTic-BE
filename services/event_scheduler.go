@@ -5,13 +5,16 @@ import (
 	"database/sql"
 	"log"
 	"time"
+
+	"github.com/Zyrexnn/SymphoniaTic-be/config"
 )
 
-// MarkCompletedEventsOnce menandai konser yang telah melewati event_date_time + 6 jam sebagai COMPLETED
+// MarkCompletedEventsOnce menandai konser yang telah melewati event_date_time + grace period (EVENT_COMPLETION_GRACE_HOURS) sebagai COMPLETED
 func MarkCompletedEventsOnce(ctx context.Context, db *sql.DB) (int64, error) {
 	if db == nil {
 		return 0, nil
 	}
+	cutoff := time.Now().Add(-config.EventCompletionGraceDuration())
 	res, err := db.ExecContext(ctx, `
 		UPDATE events
 		SET status = 'COMPLETED',
@@ -19,8 +22,8 @@ func MarkCompletedEventsOnce(ctx context.Context, db *sql.DB) (int64, error) {
 		    status_updated_at = NOW()
 		WHERE COALESCE(status, 'SCHEDULED') IN ('SCHEDULED', 'RESCHEDULED')
 		  AND event_date_time IS NOT NULL
-		  AND event_date_time + INTERVAL '6 hours' < NOW()
-	`)
+		  AND event_date_time < $1
+	`, cutoff)
 	if err != nil {
 		return 0, err
 	}

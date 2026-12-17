@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Zyrexnn/SymphoniaTic-be/config"
 	"github.com/Zyrexnn/SymphoniaTic-be/models"
 	"github.com/Zyrexnn/SymphoniaTic-be/services"
 	"github.com/Zyrexnn/SymphoniaTic-be/utils"
@@ -103,9 +104,9 @@ func (r *orderRepository) CreateOrder(ctx context.Context, req *models.CreateOrd
 	}
 
 	// Validasi batas akumulatif per akun/email per konser sebelum mengunci baris kategori tiket.
-	maxTicketsPerUser := 2
+	maxTicketsPerUser := config.MaxGuestTicketsPerOrder()
 	if authenticatedUserID != "" {
-		maxTicketsPerUser = 4
+		maxTicketsPerUser = config.MaxTicketsPerOrder()
 	}
 	var existingPurchasedQty int
 	err = tx.QueryRowContext(ctx, `
@@ -441,7 +442,7 @@ func (r *orderRepository) CreateOrder(ctx context.Context, req *models.CreateOrd
 }
 
 const orderWithEventSelect = `
-	SELECT o.id, o.order_code, COALESCE(o.user_id, ''), o.event_id, COALESCE(e.status, 'SCHEDULED'), o.event_title, o.artist, o.venue, o.date,
+	SELECT o.id, o.order_code, COALESCE(o.user_id, ''), o.event_id, COALESCE(e.status, 'SCHEDULED'), o.event_title, o.artist, o.venue, COALESCE(NULLIF(TRIM(e.date), ''), o.date),
 	       COALESCE(e.open_gate, ''), COALESCE(e.time, ''), COALESCE(e.address, ''),
 	       o.category_name, o.quantity, o.total_price, COALESCE(o.promo_code, ''), COALESCE(o.discount_amount, 0), o.user_name, o.user_email, o.qr_code, COALESCE(o.seat_numbers, ''),
 	       COALESCE(o.attendee_names, ''), COALESCE(o.checked_in_seats, ''), o.status,
@@ -557,7 +558,7 @@ func (r *orderRepository) CheckInTicket(ctx context.Context, orderCode string, b
 	var rawEventDateTime sql.NullTime
 
 	err = tx.QueryRowContext(ctx, `
-		SELECT o.id, o.order_code, COALESCE(o.user_id, ''), o.event_id, o.event_title, o.artist, o.venue, o.date,
+		SELECT o.id, o.order_code, COALESCE(o.user_id, ''), o.event_id, o.event_title, o.artist, o.venue, COALESCE(NULLIF(TRIM(e.date), ''), o.date),
 		       o.category_name, o.quantity, o.total_price, o.user_name, o.user_email, o.qr_code, COALESCE(o.seat_numbers, ''),
 		       COALESCE(o.attendee_names, ''), COALESCE(o.checked_in_seats, ''), o.status,
 		       COALESCE(o.payment_method, 'SANDBOX_PAYMENT'), o.created_at,
@@ -665,7 +666,7 @@ func (r *orderRepository) CheckInTicket(ctx context.Context, orderCode string, b
 		return nil, ErrEventNotStarted
 	}
 
-	if !eventDateTime.IsZero() && now.After(eventDateTime.Add(6 * time.Hour)) {
+	if !eventDateTime.IsZero() && now.After(eventDateTime.Add(config.EventCompletionGraceDuration())) {
 		return nil, ErrEventExpired
 	}
 

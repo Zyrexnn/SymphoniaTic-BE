@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Zyrexnn/SymphoniaTic-be/config"
 	"github.com/Zyrexnn/SymphoniaTic-be/database"
 	"github.com/Zyrexnn/SymphoniaTic-be/models"
 	"github.com/Zyrexnn/SymphoniaTic-be/repositories"
@@ -61,8 +62,9 @@ func validateOrderRefundEligibility(targetOrder *models.OrderRecord) (int, strin
 			if now.After(concertDt) {
 				return fiber.StatusBadRequest, "Pengajuan refund tidak dapat dilakukan karena acara konser telah dimulai atau selesai"
 			}
-			if time.Until(concertDt) < 24*time.Hour {
-				return fiber.StatusBadRequest, "Pengajuan refund ditutup maksimal 24 jam sebelum jadwal konser dimulai"
+			cutoff := config.RefundCutoffDuration()
+			if time.Until(concertDt) < cutoff {
+				return fiber.StatusBadRequest, fmt.Sprintf("Pengajuan refund ditutup maksimal %d jam sebelum jadwal konser dimulai", int(cutoff.Hours()))
 			}
 		}
 	}
@@ -144,7 +146,7 @@ func (c *RefundController) RequestRefundOTP(ctx *fiber.Ctx) error {
 	if err != nil {
 		return utils.ResponseInternalError(ctx, "Gagal membuat kode verifikasi OTP", err)
 	}
-	expiresAt := time.Now().Add(10 * time.Minute)
+	expiresAt := time.Now().Add(config.RefundOTPTTL())
 
 	err = c.repo.RequestRefundOTP(ctx.Context(), targetOrder.OrderCode, targetOrder.UserEmail, otpCode, expiresAt, targetOrder.TotalPrice, targetOrder.ID)
 	if err != nil {

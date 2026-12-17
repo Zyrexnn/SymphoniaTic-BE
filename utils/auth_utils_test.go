@@ -118,3 +118,34 @@ func TestOTPCooldownAndExpiryLogic(t *testing.T) {
 		t.Errorf("Expected 300 seconds TTL, got: %f", ttl.Seconds())
 	}
 }
+
+func TestTokenExpiryRespectsEnvConfig(t *testing.T) {
+	t.Setenv("JWT_EXPIRY_HOURS", "48")
+	t.Setenv("RESET_TOKEN_TTL_MINUTES", "30")
+
+	userToken, err := utils.GenerateUserToken("usr-env-1", "env@symphoniatic.id", "USER")
+	if err != nil {
+		t.Fatalf("GenerateUserToken gagal: %v", err)
+	}
+	userClaims, err := utils.ValidateUserToken(userToken)
+	if err != nil {
+		t.Fatalf("ValidateUserToken gagal: %v", err)
+	}
+	userTTL := time.Until(userClaims.ExpiresAt.Time)
+	if userTTL < 47*time.Hour || userTTL > 49*time.Hour {
+		t.Fatalf("Ekspektasi JWT expiry sekitar 48 jam, dapat %v", userTTL)
+	}
+
+	resetToken, err := utils.GeneratePasswordResetToken("env@symphoniatic.id")
+	if err != nil {
+		t.Fatalf("GeneratePasswordResetToken gagal: %v", err)
+	}
+	resetClaims, err := utils.ValidatePasswordResetToken(resetToken)
+	if err != nil {
+		t.Fatalf("ValidatePasswordResetToken gagal: %v", err)
+	}
+	resetTTL := time.Until(resetClaims.ExpiresAt.Time)
+	if resetTTL < 29*time.Minute || resetTTL > 31*time.Minute {
+		t.Fatalf("Ekspektasi reset token TTL sekitar 30 menit, dapat %v", resetTTL)
+	}
+}

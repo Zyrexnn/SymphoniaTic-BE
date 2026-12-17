@@ -7,6 +7,7 @@ import (
 	"net/mail"
 	"strings"
 
+	"github.com/Zyrexnn/SymphoniaTic-be/config"
 	"github.com/Zyrexnn/SymphoniaTic-be/models"
 	"github.com/Zyrexnn/SymphoniaTic-be/repositories"
 	"github.com/Zyrexnn/SymphoniaTic-be/services"
@@ -77,12 +78,14 @@ func (c *OrderController) CreateOrder(ctx *fiber.Ctx) error {
 		return utils.ResponseBadRequest(ctx, "Format alamat email pemesan tidak valid")
 	}
 
-	if createOrderReq.Quantity < 1 || createOrderReq.Quantity > 4 {
-		return utils.ResponseBadRequest(ctx, "Maksimal pemesanan adalah 1 hingga 4 tiket per transaksi")
+	maxTickets := config.MaxTicketsPerOrder()
+	maxGuestTickets := config.MaxGuestTicketsPerOrder()
+	if createOrderReq.Quantity < 1 || createOrderReq.Quantity > maxTickets {
+		return utils.ResponseBadRequest(ctx, fmt.Sprintf("Maksimal pemesanan adalah 1 hingga %d tiket per transaksi", maxTickets))
 	}
 
-	if authenticatedUserID == "" && createOrderReq.Quantity > 2 {
-		return utils.ResponseBadRequest(ctx, "Pembelian tanpa login dibatasi maksimal 2 tiket per transaksi. Silakan masuk untuk memesan hingga 4 tiket.")
+	if authenticatedUserID == "" && createOrderReq.Quantity > maxGuestTickets {
+		return utils.ResponseBadRequest(ctx, fmt.Sprintf("Pembelian tanpa login dibatasi maksimal %d tiket per transaksi. Silakan masuk untuk memesan hingga %d tiket.", maxGuestTickets, maxTickets))
 	}
 
 	createOrderReq.PromoCode = strings.ToUpper(strings.TrimSpace(createOrderReq.PromoCode))

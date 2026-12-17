@@ -621,6 +621,80 @@ func TestOrderRepository_CheckInTicketGateValidations(t *testing.T) {
 			t.Fatalf("Ekspektasi ErrEventExpired, dapat: %v", err)
 		}
 	})
+
+	t.Run("Menggunakan tanggal terbaru dari tabel events saat check-in", func(t *testing.T) {
+		var capturedQuery string
+		todayOpen := time.Now().Add(-1 * time.Hour)
+		state := &stubDBState{
+			queryRouter: func(query string, args []driver.Value) stubQueryResult {
+				if strings.Contains(query, "FROM orders o") && strings.Contains(query, "JOIN events e") {
+					capturedQuery = query
+					return stubQueryResult{
+						columns: []string{
+							"id", "order_code", "user_id", "event_id", "event_title", "artist", "venue", "date",
+							"category_name", "quantity", "total_price", "user_name", "user_email", "qr_code", "seat_numbers",
+							"attendee_names", "checked_in_seats",
+							"status", "payment_method", "created_at",
+							"is_closed", "open_gate", "time", "status", "event_date_time",
+						},
+						rows: [][]driver.Value{{
+							"ord-edited", "SYM-EDITED", "usr-1", "evt-1", "Simfoni Hari Ini", "Jakarta Orchestra", "Aula Simfonia",
+							todayOpen.Format("2006-01-02"), "VIP Pit", int64(1), float64(750000), "Budi", "budi@example.com",
+							"QR-SYM-EDITED", "A-1", "", "", "ISSUED", "SANDBOX_PAYMENT", time.Now(),
+							false, todayOpen.Format("15:04"), todayOpen.Add(2 * time.Hour).Format("15:04"), "SCHEDULED", todayOpen.Add(2 * time.Hour),
+						}},
+					}
+				}
+				return stubQueryResult{}
+			},
+		}
+
+		checkedIn, err := NewOrderRepository(newStubDB(t, state)).CheckInTicket(ctx, "SYM-EDITED", false)
+		if err != nil {
+			t.Fatalf("Ekspektasi check-in sukses untuk event yang sudah diedit ke hari ini, dapat error: %v", err)
+		}
+		if checkedIn.Status != "CHECKED_IN" {
+			t.Fatalf("Ekspektasi status CHECKED_IN, dapat: %s", checkedIn.Status)
+		}
+		if !strings.Contains(capturedQuery, "COALESCE(NULLIF(TRIM(e.date), ''), o.date)") {
+			t.Fatalf("Query CheckInTicket harus memprioritaskan e.date daripada o.date, query: %s", capturedQuery)
+		}
+	})
+
+	t.Run("Menghormati EVENT_COMPLETION_GRACE_HOURS dinamis saat validasi kedaluwarsa check-in", func(t *testing.T) {
+		t.Setenv("EVENT_COMPLETION_GRACE_HOURS", "12")
+		pastTime := time.Now().Add(-8 * time.Hour)
+		state := &stubDBState{
+			queryRouter: func(query string, args []driver.Value) stubQueryResult {
+				if strings.Contains(query, "FROM orders o") && strings.Contains(query, "JOIN events e") {
+					return stubQueryResult{
+						columns: []string{
+							"id", "order_code", "user_id", "event_id", "event_title", "artist", "venue", "date",
+							"category_name", "quantity", "total_price", "user_name", "user_email", "qr_code", "seat_numbers",
+							"attendee_names", "checked_in_seats",
+							"status", "payment_method", "created_at",
+							"is_closed", "open_gate", "time", "status", "event_date_time",
+						},
+						rows: [][]driver.Value{{
+							"ord-grace", "SYM-GRACE12", "usr-1", "evt-1", "Simfoni Panjang", "Jakarta Orchestra", "Aula Simfonia",
+							pastTime.Format("2006-01-02"), "VIP Pit", int64(1), float64(750000), "Budi", "budi@example.com",
+							"QR-SYM-GRACE12", "A-1", "", "", "ISSUED", "SANDBOX_PAYMENT", time.Now(),
+							false, "", pastTime.Format("15:04"), "SCHEDULED", pastTime,
+						}},
+					}
+				}
+				return stubQueryResult{}
+			},
+		}
+
+		checkedIn, err := NewOrderRepository(newStubDB(t, state)).CheckInTicket(ctx, "SYM-GRACE12", false)
+		if err != nil {
+			t.Fatalf("Ekspektasi check-in sukses saat 8 jam setelah mulai dengan grace 12 jam, dapat error: %v", err)
+		}
+		if checkedIn.Status != "CHECKED_IN" {
+			t.Fatalf("Ekspektasi status CHECKED_IN, dapat: %s", checkedIn.Status)
+		}
+	})
 }
 
 func TestOrderRepository_UpdateOrderStatusQuotaRestoration(t *testing.T) {
@@ -1541,4 +1615,47 @@ func TestOrderRepository_GuestPromoAlreadyUsed(t *testing.T) {
 			t.Fatalf("Query riwayat promo tamu harus mengecualikan status REFUNDED/CANCELLED/EXPIRED/FAILED, dapat: %s", seenGuestPromoQuery)
 		}
 	})
+}
+
+func TestOrderWithEventSelect_PrioritizesLiveEventDate(t *testing.T) {
+	ctx := context.Background()
+	var capturedQuery string
+	state := &stubDBState{
+		queryRouter: func(query string, args []driver.Value) stubQueryResult {
+			capturedQuery = query
+			return stubQueryResult{
+				columns: []string{
+					"id", "order_code", "user_id", "event_id", "event_status", "event_title",
+					"artist", "venue", "date", "open_gate", "event_time", "venue_address",
+					"category_name", "quantity", "total_price", "promo_code", "discount_amount",
+					"user_name", "user_email", "qr_code", "seat_numbers", "attendee_names",
+					"checked_in_seats", "status", "payment_method", "payment_account",
+					"payment_account_holder", "snap_token", "snap_redirect_url",
+					"midtrans_transaction_id", "midtrans_payment_type", "payment_status",
+					"paid_at", "payment_expired_at", "created_at",
+				},
+				rows: [][]driver.Value{{
+					"ord-1", "SYM-LIVE1", "usr-1", "evt-1", "SCHEDULED", "Simfoni",
+					"Orkestra", "Aula", "2026-12-17", "18:00 WIB", "19:30 WIB", "Jakarta",
+					"VIP", int64(1), float64(500000), "", float64(0),
+					"Budi", "budi@example.com", "QR-SYM-LIVE1", "A-1", "",
+					"", "ISSUED", "QRIS", "",
+					"", "", "",
+					"", "", "settlement",
+					time.Now(), nil, time.Now(),
+				}},
+			}
+		},
+	}
+
+	rec, err := NewOrderRepository(newStubDB(t, state)).GetOrderByCode(ctx, "SYM-LIVE1")
+	if err != nil {
+		t.Fatalf("GetOrderByCode gagal: %v", err)
+	}
+	if rec.Date != "2026-12-17" {
+		t.Fatalf("Ekspektasi tanggal 2026-12-17, dapat: %s", rec.Date)
+	}
+	if !strings.Contains(capturedQuery, "COALESCE(NULLIF(TRIM(e.date), ''), o.date)") {
+		t.Fatalf("orderWithEventSelect harus memprioritaskan e.date terbaru daripada o.date, query: %s", capturedQuery)
+	}
 }
