@@ -148,6 +148,15 @@ func normalizeEventSchedule(date, eventTime, openGate *string, rundown []models.
 	return ""
 }
 
+const defaultEventCategoryBadgeColor = "bg-blue-900/80 text-blue-200 border-blue-500/40"
+
+func validateRequiredEventFields(title, artist, venue, date, timeStr string) string {
+	if strings.TrimSpace(title) == "" || strings.TrimSpace(artist) == "" || strings.TrimSpace(venue) == "" || strings.TrimSpace(date) == "" || strings.TrimSpace(timeStr) == "" {
+		return "Judul, Artist, Venue, Tanggal, dan Waktu wajib diisi"
+	}
+	return ""
+}
+
 // CreateEvent godoc
 // @Summary Membuat event/konser baru (Admin)
 // @Description Menambahkan event konser baru ke dalam sistem beserta kategori tiket awal.
@@ -159,15 +168,6 @@ func normalizeEventSchedule(date, eventTime, openGate *string, rundown []models.
 // @Success 201 {object} models.APIResponse{data=models.EventItem} "Berhasil menambahkan konser baru"
 // @Failure 400 {object} models.APIResponse "Judul, Artis, Venue, Tanggal wajib diisi"
 // @Router /admin/events [post]
-const defaultEventCategoryBadgeColor = "bg-blue-900/80 text-blue-200 border-blue-500/40"
-
-func validateRequiredEventFields(title, artist, venue, date, timeStr string) string {
-	if strings.TrimSpace(title) == "" || strings.TrimSpace(artist) == "" || strings.TrimSpace(venue) == "" || strings.TrimSpace(date) == "" || strings.TrimSpace(timeStr) == "" {
-		return "Judul, Artist, Venue, Tanggal, dan Waktu wajib diisi"
-	}
-	return ""
-}
-
 func (c *EventController) CreateEvent(ctx *fiber.Ctx) error {
 	var createEventReq models.CreateEventRequest
 	if err := ctx.BodyParser(&createEventReq); err != nil {

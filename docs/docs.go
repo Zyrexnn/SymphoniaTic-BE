@@ -1379,7 +1379,7 @@ const docTemplate = `{
         },
         "/orders": {
             "post": {
-                "description": "Membuat pesanan tiket baru untuk event tertentu baik sebagai Guest maupun Logged-in User dengan metode pembayaran yang divalidasi (BCA_VA, MANDIRI_VA, BNI_VA, BRI_VA, GOPAY, OVO, DANA, QRIS).",
+                "description": "Membuat pesanan tiket baru untuk event tertentu baik sebagai Guest maupun Logged-in User menggunakan alur pembayaran Midtrans Snap (atau terbit langsung jika total Rp0 setelah promo).",
                 "consumes": [
                     "application/json"
                 ],
@@ -1763,7 +1763,7 @@ const docTemplate = `{
         },
         "/refunds/submit": {
             "post": {
-                "description": "Mengirimkan detail rekening bank dan alasan refund setelah memverifikasi kode OTP, atau memakai useOriginalPaymentMethod=true untuk mengembalikan dana langsung ke e-wallet pembayaran awal.",
+                "description": "Mengirimkan detail rekening bank atau e-wallet dan alasan refund setelah memverifikasi kode OTP. Mendukung useOriginalPaymentMethod=true untuk order e-wallet dengan mengunci nama tujuan dari data pembayaran order.",
                 "consumes": [
                     "application/json"
                 ],
@@ -2067,7 +2067,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Memungkinkan pengguna yang telah login mengajukan refund langsung dari dashboard tanpa verifikasi OTP email tambahan. Mendukung useOriginalPaymentMethod=true untuk order e-wallet dan otomatis menyimpan rekening terakhir ke profil pengguna.",
+                "description": "Memungkinkan pengguna yang telah login mengajukan refund langsung dari dashboard tanpa verifikasi OTP email tambahan. Mendukung useOriginalPaymentMethod=true untuk order e-wallet (mengunci nama tujuan dari data pembayaran order) serta saveAsDefault untuk menyimpan rekening tujuan ke profil.",
                 "consumes": [
                     "application/json"
                 ],
@@ -3048,6 +3048,9 @@ const docTemplate = `{
                 "reason": {
                     "type": "string"
                 },
+                "saveAsDefault": {
+                    "type": "boolean"
+                },
                 "useOriginalPaymentMethod": {
                     "type": "boolean"
                 }
@@ -3180,6 +3183,18 @@ const docTemplate = `{
         "models.UpdateProfileInput": {
             "type": "object",
             "properties": {
+                "defaultRefundAccount": {
+                    "type": "string"
+                },
+                "defaultRefundBank": {
+                    "type": "string"
+                },
+                "defaultRefundHolder": {
+                    "type": "string"
+                },
+                "emailPromoOptOut": {
+                    "type": "boolean"
+                },
                 "name": {
                     "type": "string"
                 },
@@ -3285,6 +3300,9 @@ const docTemplate = `{
                 },
                 "email": {
                     "type": "string"
+                },
+                "emailPromoOptOut": {
+                    "type": "boolean"
                 },
                 "id": {
                     "type": "string"

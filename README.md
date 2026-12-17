@@ -123,18 +123,21 @@ Schema database dan seed data awal otomatis diinisialisasi saat boot melalui `da
 | `ALLOW_FUTURE_CHECKIN` | `false` | Set `true` khusus uji coba scan tiket konser masa depan |
 | `MIDTRANS_IS_PRODUCTION` | `false` | `false` untuk Sandbox, `true` untuk Production (menonaktifkan `/sandbox-simulate`) |
 | `MIDTRANS_SERVER_KEY`, `MIDTRANS_CLIENT_KEY`, `MIDTRANS_SIGNATURE_SECRET_KEY` | - | Kredensial Midtrans Snap & verifikasi webhook |
-| `MIDTRANS_STRICT_ENABLED_PAYMENTS` | `false` | Membatasi pilihan metode bayar di popup Snap sesuai metode yang dipilih |
 | `MIDTRANS_EXPIRY_MINUTES` | `15` | Batas waktu pembayaran transaksi `PENDING_PAYMENT` |
+| `ALLOW_SANDBOX_SIMULATION` | `false` | Opsional (`false` default). Mode riil memakai simulator Midtrans; set `true` (bersama `PUBLIC_ALLOW_SANDBOX_SIMULATION=true` di FE) untuk mengaktifkan tombol pintas simulasi lokal saat non-produksi |
 
 ---
 
 ## Alur Siklus Hidup Pesanan & Pembayaran
 
-1. **Checkout (`POST /api/v1/orders`)**:
-   - Mengunci kategori tiket, kursi, dan promo di PostgreSQL.
-   - Menghasilkan order berstatus `PENDING_PAYMENT` dan meminta token Snap ke Midtrans. Jika Snap gagal, kompensasi `FailPendingOrder` langsung melepaskan seluruh inventori.
+1. **Checkout (`POST /api/v1/orders`, Snap-First)**:
+   - Mengunci kategori tiket, kursi, dan promo di PostgreSQL. Pembeli tidak memilih metode bayar di form; backend menetapkan `payment_method = MIDTRANS_SNAP` (atau `FREE` bila total Rp0 setelah promo).
+   - Untuk total > 0, menghasilkan order berstatus `PENDING_PAYMENT` dan meminta token Snap ke Midtrans tanpa membatasi `enabled_payments`. Jika Snap gagal, kompensasi `FailPendingOrder` langsung melepaskan seluruh inventori.
 2. **Penyelesaian atau Pembatalan Pembayaran**:
-   - **Lunas (Webhook / Sync / Sandbox)**: Status menjadi `ISSUED` dan email E-Ticket (dengan QR Code per kursi) otomatis dikirimkan.
+   - **Lunas (Webhook / Polling Sync / Simulasi Opsional)**: Frontend melakukan polling otomatis (`POST /api/v1/orders/:orderCode/sync-payment`) tiap 5 detik (dengan backoff hingga 30 detik) karena webhook Midtrans tidak dapat menembus `localhost`. Saat lunas, `ProcessMidtransPaymentUpdate` memperbarui `payment_method` sesuai kanal asli dari Midtrans, membersihkan `payment_account` bila bukan e-wallet, mengubah status menjadi `ISSUED`, dan mengirim email E-Ticket.
+   - **Dua Mode Pengujian Lokal**:
+     - **Mode Riil (Default)**: `ALLOW_SANDBOX_SIMULATION=false` dan `PUBLIC_ALLOW_SANDBOX_SIMULATION=false`. Panel simulasi 1-klik tersembunyi (endpoint `/sandbox-simulate` mengembalikan 403), dan pembayaran diuji langsung memakai metode serta simulator/akun sandbox Midtrans.
+     - **Mode Pintas (Opsional)**: Set kedua flag menjadi `true` saat `MIDTRANS_IS_PRODUCTION=false` dan restart BE + FE untuk memunculkan tombol "Simulasi Lunas (1-Klik)" dan "Simulasi Expired". Keduanya selalu nonaktif saat `MIDTRANS_IS_PRODUCTION=true`.
    - **Dibatalkan User/Guest (`POST /api/v1/orders/:orderCode/cancel` atau `/user/orders/:orderCode/cancel`)**: Memverifikasi kepemilikan (JWT `user_id` untuk akun terdaftar; email pemesan untuk pesanan guest), memanggil Midtrans Cancel API, mengubah status menjadi `CANCELLED`, dan mengembalikan kuota tiket, kursi, serta promo.
    - **Kedaluwarsa (`ExpireStalePendingOrderCodes`)**: Sweeper periodik mengubah status menjadi `EXPIRED`, memanggil Midtrans Expire API, dan melepaskan inventori.
 3. **Gate Check-In & Undo Check-In**:
