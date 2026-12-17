@@ -367,6 +367,21 @@ func initSchema() {
 	ensureEventSeatsInitialized()
 }
 
+func isProductionSeedEnvironment() bool {
+	return strings.EqualFold(strings.TrimSpace(os.Getenv("APP_ENV")), "production") ||
+		strings.EqualFold(strings.TrimSpace(os.Getenv("MIDTRANS_IS_PRODUCTION")), "true")
+}
+
+func resolveStaffSeedPassword(envVal, defaultVal string, isProd bool) (string, bool) {
+	if strings.TrimSpace(envVal) != "" {
+		return envVal, true
+	}
+	if isProd {
+		return "", false
+	}
+	return defaultVal, true
+}
+
 func ensureAdminUsersSeeded() {
 	var count int
 	if err := DB.QueryRow("SELECT COUNT(*) FROM admin_users").Scan(&count); err == nil && count > 0 {
@@ -377,32 +392,25 @@ func ensureAdminUsersSeeded() {
 		}
 	}
 
+	isProd := isProductionSeedEnvironment()
+
 	superUser := strings.TrimSpace(os.Getenv("SUPER_ADMIN_USERNAME"))
 	if superUser == "" {
 		superUser = "superadmin"
 	}
-	superPass := os.Getenv("SUPER_ADMIN_PASSWORD")
-	if superPass == "" {
-		superPass = "123"
-	}
+	superPass, superPassOK := resolveStaffSeedPassword(os.Getenv("SUPER_ADMIN_PASSWORD"), "123", isProd)
 
 	adminUser := strings.TrimSpace(os.Getenv("ADMIN_USERNAME"))
 	if adminUser == "" {
 		adminUser = "admin"
 	}
-	adminPass := os.Getenv("ADMIN_PASSWORD")
-	if adminPass == "" {
-		adminPass = "123"
-	}
+	adminPass, adminPassOK := resolveStaffSeedPassword(os.Getenv("ADMIN_PASSWORD"), "123", isProd)
 
 	petugasUser := strings.TrimSpace(os.Getenv("PETUGAS_USERNAME"))
 	if petugasUser == "" {
 		petugasUser = "petugas"
 	}
-	petugasPass := os.Getenv("PETUGAS_PASSWORD")
-	if petugasPass == "" {
-		petugasPass = "123"
-	}
+	petugasPass, petugasPassOK := resolveStaffSeedPassword(os.Getenv("PETUGAS_PASSWORD"), "123", isProd)
 
 	seeds := []struct {
 		id       string
@@ -410,14 +418,19 @@ func ensureAdminUsersSeeded() {
 		name     string
 		email    string
 		password string
+		enabled  bool
 		role     string
 	}{
-		{"staff-superadmin-1", superUser, "Kepala Penyelenggara (Super Admin)", superUser + "@symphoniatic.id", superPass, "SUPER_ADMIN"},
-		{"staff-admin-1", adminUser, "Administrator Operasional", adminUser + "@symphoniatic.id", adminPass, "ADMIN"},
-		{"staff-petugas-1", petugasUser, "Petugas Gate Utama", petugasUser + "@symphoniatic.id", petugasPass, "PETUGAS"},
+		{"staff-superadmin-1", superUser, "Kepala Penyelenggara (Super Admin)", superUser + "@symphoniatic.id", superPass, superPassOK, "SUPER_ADMIN"},
+		{"staff-admin-1", adminUser, "Administrator Operasional", adminUser + "@symphoniatic.id", adminPass, adminPassOK, "ADMIN"},
+		{"staff-petugas-1", petugasUser, "Petugas Gate Utama", petugasUser + "@symphoniatic.id", petugasPass, petugasPassOK, "PETUGAS"},
 	}
 
 	for _, s := range seeds {
+		if !s.enabled {
+			log.Printf("Melewati seeding akun staf %s di mode produksi karena kata sandi env belum disetel", s.username)
+			continue
+		}
 		hash, err := utils.HashPassword(s.password)
 		if err != nil {
 			log.Printf("Gagal melakukan hash kata sandi seed staf %s: %v", s.username, err)
