@@ -600,7 +600,8 @@ func (r *refundRepository) SubmitDirectUserRefund(ctx context.Context, order *mo
 		return nil, fmt.Errorf("gagal memperbarui status pesanan menjadi REFUND_REQUESTED: %w", err)
 	}
 
-	if strings.TrimSpace(order.UserID) != "" {
+	shouldSaveDefault := input.SaveAsDefault == nil || *input.SaveAsDefault
+	if shouldSaveDefault && strings.TrimSpace(order.UserID) != "" {
 		// Simpan rekening tujuan refund terakhir anggota agar pengajuan berikutnya otomatis terisi.
 		_, _ = tx.ExecContext(ctx, `
 			UPDATE users

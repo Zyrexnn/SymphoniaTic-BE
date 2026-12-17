@@ -163,7 +163,9 @@ func (c *RefundController) RequestRefundOTP(ctx *fiber.Ctx) error {
 
 	services.SendRefundOTPEmail(targetOrder.UserEmail, targetOrder.OrderCode, otpCode)
 
-	canAutoFill := models.IsEWalletPaymentMethod(targetOrder.PaymentMethod) && strings.TrimSpace(targetOrder.PaymentAccount) != ""
+	isOriginalEWallet := models.IsEWalletPaymentMethod(targetOrder.PaymentMethod)
+	hasStoredAccount := strings.TrimSpace(targetOrder.PaymentAccount) != ""
+	canAutoFill := isOriginalEWallet && hasStoredAccount
 	defaultBankName := models.DefaultBankNameFromPaymentMethod(targetOrder.PaymentMethod)
 	accountHolder := strings.TrimSpace(targetOrder.PaymentAccountHolder)
 	if accountHolder == "" {
@@ -174,22 +176,68 @@ func (c *RefundController) RequestRefundOTP(ctx *fiber.Ctx) error {
 		Success: true,
 		Message: "Kode OTP verifikasi refund telah dikirim ke email " + targetOrder.UserEmail,
 		Data: fiber.Map{
-			"orderCode":              targetOrder.OrderCode,
-			"userEmail":              targetOrder.UserEmail,
-			"expiresIn":              "10 Menit",
-			"paymentMethod":          targetOrder.PaymentMethod,
-			"paymentMethodLabel":     models.FormatPaymentMethodLabel(targetOrder.PaymentMethod),
-			"paymentAccount":         targetOrder.PaymentAccount,
-			"paymentAccountHolder":   accountHolder,
-			"defaultBankName":        defaultBankName,
-			"canAutoFillFromPayment": canAutoFill,
+			"orderCode":               targetOrder.OrderCode,
+			"userEmail":               targetOrder.UserEmail,
+			"expiresIn":               "10 Menit",
+			"paymentMethod":           targetOrder.PaymentMethod,
+			"paymentMethodLabel":      models.FormatPaymentMethodLabel(targetOrder.PaymentMethod),
+			"paymentAccount":          targetOrder.PaymentAccount,
+			"paymentAccountHolder":    accountHolder,
+			"defaultBankName":         defaultBankName,
+			"canAutoFillFromPayment":  canAutoFill,
+			"originalMethodIsEWallet": isOriginalEWallet,
+			"needsAccountNumber":      isOriginalEWallet && !hasStoredAccount,
 		},
 	})
 }
 
+func resolveRefundDestination(order *models.OrderRecord, bankName, accountNumber, accountHolder string, useOriginal bool) (bank, account, holder, errMsg string) {
+	if useOriginal {
+		if !models.IsEWalletPaymentMethod(order.PaymentMethod) {
+			return "", "", "", "Metode pembayaran awal tidak mendukung pengembalian otomatis. Silakan isi tujuan pengembalian dana secara manual."
+		}
+		// Nama tujuan dikunci di sisi server berdasarkan metode pembayaran order agar klien tidak bisa memanipulasinya.
+		bank = models.FormatPaymentMethodLabel(order.PaymentMethod)
+		rawAccount := strings.TrimSpace(accountNumber)
+		if rawAccount == "" {
+			rawAccount = strings.TrimSpace(order.PaymentAccount)
+		}
+		if rawAccount == "" {
+			return "", "", "", fmt.Sprintf("Nomor %s wajib diisi untuk pengembalian ke metode pembayaran awal.", bank)
+		}
+		cleanAcc, err := models.NormalizeRefundAccountNumber(rawAccount, true)
+		if err != nil {
+			return "", "", "", err.Error()
+		}
+		holder = strings.TrimSpace(accountHolder)
+		if holder == "" {
+			holder = strings.TrimSpace(order.PaymentAccountHolder)
+		}
+		if holder == "" {
+			holder = strings.TrimSpace(order.UserName)
+		}
+		if holder == "" {
+			return "", "", "", "Nama pemilik rekening wajib diisi"
+		}
+		return bank, cleanAcc, holder, ""
+	}
+
+	bank = strings.TrimSpace(bankName)
+	rawAccount := strings.TrimSpace(accountNumber)
+	holder = strings.TrimSpace(accountHolder)
+	if bank == "" || rawAccount == "" || holder == "" {
+		return "", "", "", "Nama bank, nomor rekening, dan nama pemilik rekening wajib diisi"
+	}
+	cleanAcc, err := models.NormalizeRefundAccountNumber(rawAccount, false)
+	if err != nil {
+		return "", "", "", err.Error()
+	}
+	return bank, cleanAcc, holder, ""
+}
+
 // SubmitRefund godoc
 // @Summary Mengajukan formulir permohonan pengembalian dana (refund)
-// @Description Mengirimkan detail rekening bank dan alasan refund setelah memverifikasi kode OTP, atau memakai useOriginalPaymentMethod=true untuk mengembalikan dana langsung ke e-wallet pembayaran awal.
+// @Description Mengirimkan detail rekening bank atau e-wallet dan alasan refund setelah memverifikasi kode OTP. Mendukung useOriginalPaymentMethod=true untuk order e-wallet dengan mengunci nama tujuan dari data pembayaran order.
 // @Tags Refunds
 // @Accept json
 // @Produce json
@@ -265,27 +313,22 @@ func (c *RefundController) SubmitRefund(ctx *fiber.Ctx) error {
 		})
 	}
 
-	if submitRefundInput.UseOriginalPaymentMethod {
-		if !models.IsEWalletPaymentMethod(targetOrder.PaymentMethod) || strings.TrimSpace(targetOrder.PaymentAccount) == "" {
-			return ctx.Status(fiber.StatusBadRequest).JSON(models.APIResponse{
-				Success: false,
-				Message: "Metode pembayaran awal tidak memiliki nomor rekening atau e-wallet otomatis. Silakan isi tujuan pengembalian dana secara manual.",
-			})
-		}
-		submitRefundInput.BankName = models.FormatPaymentMethodLabel(targetOrder.PaymentMethod)
-		submitRefundInput.AccountNumber = strings.TrimSpace(targetOrder.PaymentAccount)
-		submitRefundInput.AccountHolder = strings.TrimSpace(targetOrder.PaymentAccountHolder)
-		if submitRefundInput.AccountHolder == "" {
-			submitRefundInput.AccountHolder = strings.TrimSpace(targetOrder.UserName)
-		}
-	}
-
-	if submitRefundInput.BankName == "" || submitRefundInput.AccountNumber == "" || submitRefundInput.AccountHolder == "" {
+	destBank, destAccount, destHolder, destErr := resolveRefundDestination(
+		targetOrder,
+		submitRefundInput.BankName,
+		submitRefundInput.AccountNumber,
+		submitRefundInput.AccountHolder,
+		submitRefundInput.UseOriginalPaymentMethod,
+	)
+	if destErr != "" {
 		return ctx.Status(fiber.StatusBadRequest).JSON(models.APIResponse{
 			Success: false,
-			Message: "Seluruh kolom formulir dan OTP wajib diisi",
+			Message: destErr,
 		})
 	}
+	submitRefundInput.BankName = destBank
+	submitRefundInput.AccountNumber = destAccount
+	submitRefundInput.AccountHolder = destHolder
 
 	refundRecord, err := c.repo.SubmitRefund(ctx.Context(), &submitRefundInput)
 	if err != nil {
@@ -487,7 +530,7 @@ func (c *RefundController) AdminUpdateRefundStatus(ctx *fiber.Ctx) error {
 
 // SubmitUserRefund godoc
 // @Summary Pengajuan refund langsung 1-klik oleh anggota terautentikasi
-// @Description Memungkinkan pengguna yang telah login mengajukan refund langsung dari dashboard tanpa verifikasi OTP email tambahan. Mendukung useOriginalPaymentMethod=true untuk order e-wallet dan otomatis menyimpan rekening terakhir ke profil pengguna.
+// @Description Memungkinkan pengguna yang telah login mengajukan refund langsung dari dashboard tanpa verifikasi OTP email tambahan. Mendukung useOriginalPaymentMethod=true untuk order e-wallet (mengunci nama tujuan dari data pembayaran order) serta saveAsDefault untuk menyimpan rekening tujuan ke profil.
 // @Tags User Profile
 // @Security BearerAuth
 // @Accept json
@@ -539,6 +582,9 @@ func (c *RefundController) SubmitUserRefund(ctx *fiber.Ctx) error {
 		}
 		return utils.ResponseInternalError(ctx, "Gagal memeriksa data pesanan", err)
 	}
+	if targetOrder == nil {
+		return utils.ResponseNotFound(ctx, "Kode pesanan tidak ditemukan")
+	}
 
 	isOwner := (authenticatedUserID != "" && targetOrder.UserID == authenticatedUserID) ||
 		(authenticatedUserEmail != "" && strings.EqualFold(targetOrder.UserEmail, authenticatedUserEmail))
@@ -556,17 +602,19 @@ func (c *RefundController) SubmitUserRefund(ctx *fiber.Ctx) error {
 		})
 	}
 
-	if input.UseOriginalPaymentMethod {
-		if !models.IsEWalletPaymentMethod(targetOrder.PaymentMethod) || strings.TrimSpace(targetOrder.PaymentAccount) == "" {
-			return utils.ResponseBadRequest(ctx, "Metode pembayaran awal tidak memiliki nomor rekening atau e-wallet otomatis. Silakan isi tujuan pengembalian dana secara manual.")
-		}
-		input.BankName = models.FormatPaymentMethodLabel(targetOrder.PaymentMethod)
-		input.AccountNumber = strings.TrimSpace(targetOrder.PaymentAccount)
-		input.AccountHolder = strings.TrimSpace(targetOrder.PaymentAccountHolder)
-		if input.AccountHolder == "" {
-			input.AccountHolder = strings.TrimSpace(targetOrder.UserName)
-		}
+	destBank, destAccount, destHolder, destErr := resolveRefundDestination(
+		targetOrder,
+		input.BankName,
+		input.AccountNumber,
+		input.AccountHolder,
+		input.UseOriginalPaymentMethod,
+	)
+	if destErr != "" {
+		return utils.ResponseBadRequest(ctx, destErr)
 	}
+	input.BankName = destBank
+	input.AccountNumber = destAccount
+	input.AccountHolder = destHolder
 
 	refundRecord, err := c.repo.SubmitDirectUserRefund(ctx.Context(), targetOrder, &input)
 	if err != nil {
