@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -46,13 +47,12 @@ func TestMidtransService_CreateSnapTransaction(t *testing.T) {
 	defer server.Close()
 
 	svc := NewMidtransService(MidtransConfig{
-		ServerKey:             "SB-Mid-server-test-key",
-		ClientKey:             "Mid-client-test-key",
-		SignatureSecretKey:    "Mid-sig-secret-test",
-		SnapBaseURL:           server.URL,
-		CoreBaseURL:           server.URL,
-		StrictEnabledPayments: true,
-		ExpiryMinutes:         15,
+		ServerKey:          "SB-Mid-server-test-key",
+		ClientKey:          "Mid-client-test-key",
+		SignatureSecretKey: "Mid-sig-secret-test",
+		SnapBaseURL:        server.URL,
+		CoreBaseURL:        server.URL,
+		ExpiryMinutes:      15,
 	}, server.Client())
 
 	order := &models.OrderRecord{
@@ -108,11 +108,6 @@ func TestMidtransService_CreateSnapTransaction(t *testing.T) {
 		t.Errorf("Total item_details (%d) harus sama persis dengan gross_amount (850000)", itemSum)
 	}
 
-	enabled := capturedPayload["enabled_payments"].([]interface{})
-	if len(enabled) != 1 || enabled[0].(string) != "echannel" {
-		t.Errorf("enabled_payments MANDIRI_VA harus ['echannel'], dapat %v", enabled)
-	}
-
 	expiry := capturedPayload["expiry"].(map[string]interface{})
 	startTimeStr := expiry["start_time"].(string)
 	if !strings.HasSuffix(startTimeStr, "+0700") {
@@ -120,6 +115,55 @@ func TestMidtransService_CreateSnapTransaction(t *testing.T) {
 	}
 	if int(expiry["duration"].(float64)) != 15 || expiry["unit"].(string) != "minutes" {
 		t.Errorf("expiry duration/unit salah: %v", expiry)
+	}
+}
+
+func TestCreateSnapTransaction_NeverSendsEnabledPayments(t *testing.T) {
+	var rawBody string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		rawBody = string(body)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"token":        "snap-token-snapfirst",
+			"redirect_url": "https://app.sandbox.midtrans.com/snap/v2/vtweb/snap-token-snapfirst",
+		})
+	}))
+	defer server.Close()
+
+	svc := NewMidtransService(MidtransConfig{
+		ServerKey:   "SB-Mid-server-test-key",
+		SnapBaseURL: server.URL,
+		CoreBaseURL: server.URL,
+	}, server.Client())
+
+	_, err := svc.CreateSnapTransaction(context.Background(), &models.OrderRecord{
+		OrderCode:      "SYM-SNAP-01",
+		EventTitle:     "Simfoni",
+		CategoryName:   "VIP",
+		Quantity:       1,
+		TotalPrice:     250000,
+		UserName:       "Budi",
+		UserEmail:      "budi@example.com",
+		PaymentMethod:  "GOPAY",
+		PaymentAccount: "081234567890",
+	})
+	if err != nil {
+		t.Fatalf("CreateSnapTransaction gagal: %v", err)
+	}
+
+	var decoded map[string]interface{}
+	if err := json.Unmarshal([]byte(rawBody), &decoded); err != nil {
+		t.Fatalf("Gagal parse payload: %v", err)
+	}
+	if _, exists := decoded["enabled_payments"]; exists {
+		t.Fatalf("enabled_payments tidak boleh dikirim ke Midtrans, dapat %v", decoded["enabled_payments"])
+	}
+	if cust, ok := decoded["customer_details"].(map[string]interface{}); ok {
+		if _, hasPhone := cust["phone"]; hasPhone {
+			t.Fatalf("customer_details.phone tidak boleh dikirim, dapat %v", cust["phone"])
+		}
 	}
 }
 

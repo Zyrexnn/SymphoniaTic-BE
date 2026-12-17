@@ -196,6 +196,40 @@ func TestPaymentController_HandleMidtransNotification(t *testing.T) {
 			t.Fatal("ProcessMidtransPaymentUpdate tidak boleh dipanggil saat nominal tidak cocok")
 		}
 	})
+
+	t.Run("gross_amount bulat dari order dengan promo persen diterima", func(t *testing.T) {
+		promo := models.Promotion{DiscountType: "PERCENTAGE", DiscountVal: 12.5}
+		subtotal := 350000.0
+		discount := promo.CalculateDiscount(subtotal)
+		totalPrice := subtotal - discount
+
+		mockRepo := &repositories.MockOrderRepository{
+			GetOrderByCodeFunc: func(ctx context.Context, code string) (*models.OrderRecord, error) {
+				return &models.OrderRecord{ID: "ord-p", OrderCode: code, TotalPrice: totalPrice, Status: "PENDING_PAYMENT"}, nil
+			},
+			ProcessMidtransPaymentUpdateFunc: func(ctx context.Context, notif *services.MidtransNotification) (*models.OrderRecord, bool, error) {
+				return &models.OrderRecord{OrderCode: notif.OrderID, Status: "ISSUED", PaymentStatus: "settlement"}, true, nil
+			},
+		}
+		mockMidtrans := &mockMidtransService{
+			configured:    true,
+			verifySigFunc: func(notif *services.MidtransNotification) bool { return true },
+		}
+		app := fiber.New()
+		payCtrl := controllers.NewPaymentController(mockRepo, mockMidtrans)
+		app.Post("/api/v1/payments/midtrans/notification", payCtrl.HandleMidtransNotification)
+
+		body := `{"order_id":"SYM-PROMO","status_code":"200","gross_amount":"306250.00","transaction_status":"settlement","fraud_status":"accept"}`
+		req := httptest.NewRequest("POST", "/api/v1/payments/midtrans/notification", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := app.Test(req, -1)
+		if err != nil {
+			t.Fatalf("request gagal: %v", err)
+		}
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("ekspektasi 200 OK, dapat %d", resp.StatusCode)
+		}
+	})
 }
 
 func TestPaymentController_SyncOrderPaymentStatus(t *testing.T) {
@@ -572,6 +606,61 @@ func TestPaymentController_SimulateSandboxPayment(t *testing.T) {
 		}
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("Ekspektasi 200 OK, dapat %d", resp.StatusCode)
+		}
+	})
+
+	t.Run("settlement pada order MIDTRANS_SNAP menghasilkan metode BCA_VA", func(t *testing.T) {
+		t.Setenv("ALLOW_SANDBOX_SIMULATION", "true")
+		var capturedNotif *services.MidtransNotification
+		mockRepo := &repositories.MockOrderRepository{
+			GetOrderByCodeFunc: func(ctx context.Context, code string) (*models.OrderRecord, error) {
+				return &models.OrderRecord{
+					ID:            "ord-sim-snap",
+					OrderCode:     code,
+					Status:        "PENDING_PAYMENT",
+					PaymentMethod: models.PaymentMethodMidtransSnap,
+					TotalPrice:    500000,
+					UserEmail:     "buyer@example.com",
+				}, nil
+			},
+			ProcessMidtransPaymentUpdateFunc: func(ctx context.Context, notif *services.MidtransNotification) (*models.OrderRecord, bool, error) {
+				capturedNotif = notif
+				return &models.OrderRecord{
+					ID:            "ord-sim-snap",
+					OrderCode:     notif.OrderID,
+					Status:        "ISSUED",
+					PaymentMethod: models.MapMidtransPaymentMethod(notif.PaymentType, notif.PrimaryBank(), models.PaymentMethodMidtransSnap),
+					PaymentStatus: "settlement",
+					UserEmail:     "buyer@example.com",
+				}, true, nil
+			},
+		}
+		mockMidtrans := &mockMidtransService{configured: true, isProduction: false}
+
+		app := fiber.New()
+		payCtrl := controllers.NewPaymentController(mockRepo, mockMidtrans)
+		app.Post("/api/v1/orders/:orderCode/sandbox-simulate", payCtrl.SimulateSandboxPayment)
+
+		req := httptest.NewRequest("POST", "/api/v1/orders/SYM-SIM-SNAP/sandbox-simulate", bytes.NewBufferString(`{"action":"settlement"}`))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := app.Test(req, -1)
+		if err != nil {
+			t.Fatalf("Gagal mengirim request: %v", err)
+		}
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("Ekspektasi 200 OK, dapat %d", resp.StatusCode)
+		}
+		if capturedNotif == nil {
+			t.Fatal("ProcessMidtransPaymentUpdate tidak terpanggil")
+		}
+		if capturedNotif.PaymentType != "bank_transfer" || capturedNotif.PrimaryBank() != "bca" {
+			t.Fatalf("Ekspektasi PaymentType=bank_transfer bank=bca, dapat type=%q bank=%q", capturedNotif.PaymentType, capturedNotif.PrimaryBank())
+		}
+
+		var apiResp models.APIResponse
+		_ = json.NewDecoder(resp.Body).Decode(&apiResp)
+		if !strings.Contains(apiResp.Message, "disimulasikan sebagai BCA Virtual Account") {
+			t.Fatalf("Ekspektasi pesan menyebut disimulasikan sebagai BCA Virtual Account, dapat %q", apiResp.Message)
 		}
 	})
 }

@@ -36,3 +36,45 @@ func TestPromotion_CalculateDiscount(t *testing.T) {
 		}
 	})
 }
+
+func TestPromotion_CalculateDiscount_RoundsToWholeRupiah(t *testing.T) {
+	cases := []struct {
+		name     string
+		promo    models.Promotion
+		subtotal float64
+		want     float64
+	}{
+		{
+			name:     "PERCENTAGE 12.5 pada 350000 menghasilkan 43750",
+			promo:    models.Promotion{DiscountType: "PERCENTAGE", DiscountVal: 12.5},
+			subtotal: 350000,
+			want:     43750,
+		},
+		{
+			name:     "PERCENTAGE 15 pada 333333 dibulatkan menjadi 50000",
+			promo:    models.Promotion{DiscountType: "PERCENTAGE", DiscountVal: 15},
+			subtotal: 333333,
+			want:     50000,
+		},
+		{
+			name:     "PERCENTAGE 10 dengan MaxDiscount 50000 pada 600000",
+			promo:    models.Promotion{DiscountType: "PERCENTAGE", DiscountVal: 10, MaxDiscount: 50000},
+			subtotal: 600000,
+			want:     50000,
+		},
+		{
+			name:     "FIXED 25000 pada 20000 tidak melebihi subtotal",
+			promo:    models.Promotion{DiscountType: "FIXED", DiscountVal: 25000},
+			subtotal: 20000,
+			want:     20000,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.promo.CalculateDiscount(tc.subtotal); got != tc.want {
+				t.Fatalf("CalculateDiscount(%.2f) = %v, ekspektasi %v", tc.subtotal, got, tc.want)
+			}
+		})
+	}
+}

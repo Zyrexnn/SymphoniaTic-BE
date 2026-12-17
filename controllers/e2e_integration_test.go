@@ -190,8 +190,8 @@ func TestE2ECompleteUserFlow(t *testing.T) {
 	if orderCode == "" {
 		t.Fatalf("OrderCode is empty")
 	}
-	if orderDataMap["paymentMethod"] != "GOPAY" || orderDataMap["paymentAccount"] != "081234567890" {
-		t.Fatalf("Payment details not persisted on order: %+v", orderDataMap)
+	if orderDataMap["paymentMethod"] != models.PaymentMethodMidtransSnap || (orderDataMap["paymentAccount"] != nil && orderDataMap["paymentAccount"] != "") {
+		t.Fatalf("Expected Snap-first initial paymentMethod=%s and empty paymentAccount, got: %+v", models.PaymentMethodMidtransSnap, orderDataMap)
 	}
 	if orderDataMap["status"] != "PENDING_PAYMENT" {
 		t.Fatalf("Expected initial order status PENDING_PAYMENT before Midtrans settlement, got: %v", orderDataMap["status"])
@@ -218,18 +218,12 @@ func TestE2ECompleteUserFlow(t *testing.T) {
 		t.Fatalf("Midtrans settlement webhook failed with status %d: %s", respWebhook.StatusCode, string(wbBytes))
 	}
 
-	// Verify /auth/me reflects saved default refund account from GOPAY checkout after settlement
+	// Verify /auth/me remains clean (Snap-first does not capture e-wallet phone at checkout) and order method updated from webhook
 	reqMeAfterOrder := httptest.NewRequest("GET", "/api/v1/auth/me", nil)
 	reqMeAfterOrder.Header.Set("Authorization", "Bearer "+token)
 	respMeAfterOrder, _ := app.Test(reqMeAfterOrder, -1)
 	if respMeAfterOrder.StatusCode != http.StatusOK {
-		t.Fatalf("GET /auth/me after GOPAY order failed with status %d", respMeAfterOrder.StatusCode)
-	}
-	var meAfterOrderRes models.APIResponse
-	_ = json.NewDecoder(respMeAfterOrder.Body).Decode(&meAfterOrderRes)
-	meMap, _ := meAfterOrderRes.Data.(map[string]interface{})
-	if meMap["defaultRefundBank"] != "GoPay" || meMap["defaultRefundAccount"] != "081234567890" {
-		t.Fatalf("Expected defaultRefundBank=GoPay & defaultRefundAccount=081234567890 on /auth/me, got: %+v", meMap)
+		t.Fatalf("GET /auth/me after order settlement failed with status %d", respMeAfterOrder.StatusCode)
 	}
 
 	// Verify cumulative account ticket limit per event (2 existing + 3 requested > 4 must return 400)

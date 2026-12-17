@@ -35,14 +35,13 @@ var (
 )
 
 type MidtransConfig struct {
-	ServerKey             string
-	ClientKey             string
-	SignatureSecretKey    string
-	SnapBaseURL           string
-	CoreBaseURL           string
-	IsProduction          bool
-	StrictEnabledPayments bool
-	ExpiryMinutes         int
+	ServerKey          string
+	ClientKey          string
+	SignatureSecretKey string
+	SnapBaseURL        string
+	CoreBaseURL        string
+	IsProduction       bool
+	ExpiryMinutes      int
 }
 
 type SnapTransactionResult struct {
@@ -66,6 +65,7 @@ type MidtransNotification struct {
 	PaymentType       string             `json:"payment_type"`
 	SignatureKey      string             `json:"signature_key"`
 	VANumbers         []MidtransVANumber `json:"va_numbers,omitempty"`
+	PermataVANumber   string             `json:"permata_va_number,omitempty"`
 	BillKey           string             `json:"bill_key,omitempty"`
 	BillerCode        string             `json:"biller_code,omitempty"`
 	StatusMessage     string             `json:"status_message,omitempty"`
@@ -77,6 +77,9 @@ func (n *MidtransNotification) PrimaryBank() string {
 	}
 	if len(n.VANumbers) > 0 {
 		return strings.ToLower(strings.TrimSpace(n.VANumbers[0].Bank))
+	}
+	if strings.TrimSpace(n.PermataVANumber) != "" {
+		return "permata"
 	}
 	if strings.EqualFold(strings.TrimSpace(n.PaymentType), "echannel") {
 		return "mandiri"
@@ -101,7 +104,6 @@ type midtransClient struct {
 
 func NewMidtransServiceFromEnv() MidtransService {
 	isProd := strings.EqualFold(strings.TrimSpace(os.Getenv("MIDTRANS_IS_PRODUCTION")), "true")
-	strictEnabled := strings.EqualFold(strings.TrimSpace(os.Getenv("MIDTRANS_STRICT_ENABLED_PAYMENTS")), "true")
 
 	expiryMinutes := 15
 	if rawExp := strings.TrimSpace(os.Getenv("MIDTRANS_EXPIRY_MINUTES")); rawExp != "" {
@@ -118,14 +120,13 @@ func NewMidtransServiceFromEnv() MidtransService {
 	}
 
 	return NewMidtransService(MidtransConfig{
-		ServerKey:             strings.TrimSpace(os.Getenv("MIDTRANS_SERVER_KEY")),
-		ClientKey:             strings.TrimSpace(os.Getenv("MIDTRANS_CLIENT_KEY")),
-		SignatureSecretKey:    strings.TrimSpace(os.Getenv("MIDTRANS_SIGNATURE_SECRET_KEY")),
-		SnapBaseURL:           snapBase,
-		CoreBaseURL:           coreBase,
-		IsProduction:          isProd,
-		StrictEnabledPayments: strictEnabled,
-		ExpiryMinutes:         expiryMinutes,
+		ServerKey:          strings.TrimSpace(os.Getenv("MIDTRANS_SERVER_KEY")),
+		ClientKey:          strings.TrimSpace(os.Getenv("MIDTRANS_CLIENT_KEY")),
+		SignatureSecretKey: strings.TrimSpace(os.Getenv("MIDTRANS_SIGNATURE_SECRET_KEY")),
+		SnapBaseURL:        snapBase,
+		CoreBaseURL:        coreBase,
+		IsProduction:       isProd,
+		ExpiryMinutes:      expiryMinutes,
 	}, nil)
 }
 
@@ -262,9 +263,6 @@ func (c *midtransClient) CreateSnapTransaction(ctx context.Context, order *model
 		"first_name": truncateMidtransText(order.UserName, 50),
 		"email":      strings.TrimSpace(order.UserEmail),
 	}
-	if phone := strings.TrimSpace(order.PaymentAccount); phone != "" && models.IsEWalletPaymentMethod(order.PaymentMethod) {
-		customerDetails["phone"] = phone
-	}
 
 	payload := map[string]interface{}{
 		"transaction_details": map[string]interface{}{
@@ -281,12 +279,6 @@ func (c *midtransClient) CreateSnapTransaction(ctx context.Context, order *model
 			"unit":       "minutes",
 			"duration":   c.cfg.ExpiryMinutes,
 		},
-	}
-
-	if c.cfg.StrictEnabledPayments {
-		if enabled := models.MidtransEnabledPayments(order.PaymentMethod); len(enabled) > 0 {
-			payload["enabled_payments"] = enabled
-		}
 	}
 
 	bodyBytes, err := json.Marshal(payload)

@@ -3,6 +3,7 @@ package models
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 )
@@ -101,18 +102,21 @@ type CreateOrderRequest struct {
 	PaymentAccountHolder string   `json:"paymentAccountHolder,omitempty"`
 }
 
-func IsValidPaymentMethod(method string) bool {
-	switch strings.ToUpper(strings.TrimSpace(method)) {
-	case "BCA_VA", "MANDIRI_VA", "BNI_VA", "BRI_VA", "GOPAY", "OVO", "DANA", "QRIS", "CREDIT_CARD", "MIDTRANS_SNAP":
-		return true
-	default:
-		return false
+const (
+	PaymentMethodMidtransSnap = "MIDTRANS_SNAP"
+	PaymentMethodFree         = "FREE"
+)
+
+func ResolveInitialPaymentMethod(totalPrice float64) string {
+	if totalPrice <= 0 {
+		return PaymentMethodFree
 	}
+	return PaymentMethodMidtransSnap
 }
 
 func IsEWalletPaymentMethod(method string) bool {
 	switch strings.ToUpper(strings.TrimSpace(method)) {
-	case "GOPAY", "OVO", "DANA":
+	case "GOPAY", "OVO", "DANA", "SHOPEEPAY":
 		return true
 	default:
 		return false
@@ -129,6 +133,12 @@ func FormatPaymentMethodLabel(method string) string {
 		return "BNI Virtual Account"
 	case "BRI_VA":
 		return "BRI Virtual Account"
+	case "PERMATA_VA":
+		return "Permata Virtual Account"
+	case "CIMB_VA":
+		return "CIMB Niaga Virtual Account"
+	case "BANK_TRANSFER":
+		return "Virtual Account"
 	case "GOPAY":
 		return "GoPay"
 	case "OVO":
@@ -139,6 +149,14 @@ func FormatPaymentMethodLabel(method string) string {
 		return "QRIS"
 	case "CREDIT_CARD":
 		return "Kartu Kredit / Debit"
+	case "SHOPEEPAY":
+		return "ShopeePay"
+	case "CSTORE":
+		return "Alfamart / Indomaret"
+	case "AKULAKU":
+		return "Akulaku PayLater"
+	case "FREE":
+		return "Gratis (Promo)"
 	case "MIDTRANS_SNAP":
 		return "Midtrans Snap"
 	case "SANDBOX_PAYMENT", "":
@@ -163,6 +181,10 @@ func MapMidtransPaymentMethod(paymentType string, bank string, fallbackMethod st
 			return "BRI_VA"
 		case "mandiri":
 			return "MANDIRI_VA"
+		default:
+			if normalizedBank != "" {
+				return strings.ToUpper(normalizedBank) + "_VA"
+			}
 		}
 	case "echannel":
 		return "MANDIRI_VA"
@@ -176,33 +198,21 @@ func MapMidtransPaymentMethod(paymentType string, bank string, fallbackMethod st
 		return "OVO"
 	case "credit_card":
 		return "CREDIT_CARD"
+	case "shopeepay":
+		return "SHOPEEPAY"
+	case "cstore":
+		return "CSTORE"
+	case "akulaku":
+		return "AKULAKU"
 	}
 
+	if normalizedType != "" {
+		return strings.ToUpper(normalizedType)
+	}
 	if fallback := strings.ToUpper(strings.TrimSpace(fallbackMethod)); fallback != "" {
 		return fallback
 	}
-	return "MIDTRANS_SNAP"
-}
-
-func MidtransEnabledPayments(method string) []string {
-	switch strings.ToUpper(strings.TrimSpace(method)) {
-	case "BCA_VA":
-		return []string{"bca_va"}
-	case "MANDIRI_VA":
-		return []string{"echannel"}
-	case "BNI_VA":
-		return []string{"bni_va"}
-	case "BRI_VA":
-		return []string{"bri_va"}
-	case "GOPAY":
-		return []string{"gopay"}
-	case "QRIS":
-		return []string{"other_qris", "gopay"}
-	case "CREDIT_CARD":
-		return []string{"credit_card"}
-	default:
-		return nil
-	}
+	return PaymentMethodMidtransSnap
 }
 
 func DefaultBankNameFromPaymentMethod(method string) string {
@@ -215,15 +225,49 @@ func DefaultBankNameFromPaymentMethod(method string) string {
 		return "Bank BNI"
 	case "BRI_VA":
 		return "Bank BRI"
+	case "PERMATA_VA":
+		return "Bank Permata"
+	case "CIMB_VA":
+		return "Bank CIMB Niaga"
 	case "GOPAY":
 		return "GoPay"
 	case "OVO":
 		return "OVO"
 	case "DANA":
 		return "DANA"
+	case "SHOPEEPAY":
+		return "ShopeePay"
 	default:
 		return ""
 	}
+}
+
+func NormalizeRefundAccountNumber(raw string, eWallet bool) (string, error) {
+	var digits strings.Builder
+	for _, r := range raw {
+		if r >= '0' && r <= '9' {
+			digits.WriteRune(r)
+			continue
+		}
+		if r == ' ' || r == '\t' || r == '-' {
+			continue
+		}
+		if eWallet {
+			return "", fmt.Errorf("Nomor e-wallet hanya boleh berisi angka")
+		}
+		return "", fmt.Errorf("Nomor rekening hanya boleh berisi angka")
+	}
+	clean := digits.String()
+	if eWallet {
+		if len(clean) < 9 || len(clean) > 15 {
+			return "", fmt.Errorf("Nomor e-wallet harus 9 sampai 15 digit angka")
+		}
+		return clean, nil
+	}
+	if len(clean) < 5 || len(clean) > 20 {
+		return "", fmt.Errorf("Nomor rekening harus 5 sampai 20 digit angka")
+	}
+	return clean, nil
 }
 
 type OrderRecord struct {
@@ -463,6 +507,7 @@ type SubmitUserRefundInput struct {
 	AccountHolder            string `json:"accountHolder"`
 	Reason                   string `json:"reason"`
 	UseOriginalPaymentMethod bool   `json:"useOriginalPaymentMethod"`
+	SaveAsDefault            *bool  `json:"saveAsDefault,omitempty"`
 }
 
 type Promotion struct {
@@ -512,6 +557,8 @@ func (p *Promotion) CalculateDiscount(subtotal float64) float64 {
 	} else {
 		discount = p.DiscountVal
 	}
+	// Midtrans hanya menerima gross_amount bulat; selisih pecahan membuat webhook ditolak.
+	discount = math.Round(discount)
 	if discount > subtotal {
 		discount = subtotal
 	}

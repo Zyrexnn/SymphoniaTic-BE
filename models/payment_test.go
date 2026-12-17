@@ -2,21 +2,23 @@ package models
 
 import "testing"
 
+func TestResolveInitialPaymentMethod(t *testing.T) {
+	cases := []struct {
+		totalPrice float64
+		want       string
+	}{
+		{250000, PaymentMethodMidtransSnap},
+		{0, PaymentMethodFree},
+		{-1, PaymentMethodFree},
+	}
+	for _, tc := range cases {
+		if got := ResolveInitialPaymentMethod(tc.totalPrice); got != tc.want {
+			t.Errorf("ResolveInitialPaymentMethod(%.2f) = %q, ekspektasi %q", tc.totalPrice, got, tc.want)
+		}
+	}
+}
+
 func TestPaymentMethodHelpers(t *testing.T) {
-	validMethods := []string{"BCA_VA", "MANDIRI_VA", "BNI_VA", "BRI_VA", "GOPAY", "OVO", "DANA", "QRIS", " gopay "}
-	for _, m := range validMethods {
-		if !IsValidPaymentMethod(m) {
-			t.Errorf("IsValidPaymentMethod(%q) = false, ekspektasi true", m)
-		}
-	}
-
-	invalidMethods := []string{"", "   ", "SANDBOX_PAYMENT", "CRYPTO", "TRANSFER_MANUAL"}
-	for _, m := range invalidMethods {
-		if IsValidPaymentMethod(m) {
-			t.Errorf("IsValidPaymentMethod(%q) = true, ekspektasi false", m)
-		}
-	}
-
 	if !IsEWalletPaymentMethod("GOPAY") || !IsEWalletPaymentMethod("ovo") || !IsEWalletPaymentMethod(" DANA ") {
 		t.Error("GOPAY, OVO, dan DANA harus dikenali sebagai E-Wallet")
 	}
@@ -54,12 +56,6 @@ func TestPaymentMethodHelpers(t *testing.T) {
 }
 
 func TestMidtransPaymentHelpers(t *testing.T) {
-	if !IsValidPaymentMethod("MIDTRANS_SNAP") {
-		t.Error("MIDTRANS_SNAP harus valid sebagai metode pembayaran")
-	}
-	if !IsValidPaymentMethod("CREDIT_CARD") {
-		t.Error("CREDIT_CARD harus valid sebagai metode pembayaran")
-	}
 	if got := FormatPaymentMethodLabel("MIDTRANS_SNAP"); got != "Midtrans Snap" {
 		t.Errorf("FormatPaymentMethodLabel(MIDTRANS_SNAP) = %q, ekspektasi 'Midtrans Snap'", got)
 	}
@@ -81,7 +77,7 @@ func TestMidtransPaymentHelpers(t *testing.T) {
 		{"qris", "", "", "QRIS"},
 		{"dana", "", "", "DANA"},
 		{"credit_card", "", "BCA_VA", "CREDIT_CARD"},
-		{"unknown_type", "", "BCA_VA", "BCA_VA"},
+		{"unknown_type", "", "BCA_VA", "UNKNOWN_TYPE"},
 		{"", "", "GOPAY", "GOPAY"},
 	}
 	for _, tc := range mapCases {
@@ -89,29 +85,78 @@ func TestMidtransPaymentHelpers(t *testing.T) {
 			t.Errorf("MapMidtransPaymentMethod(%q, %q, %q) = %q, ekspektasi %q", tc.paymentType, tc.bank, tc.fallback, got, tc.expected)
 		}
 	}
+}
 
-	enabledCases := []struct {
-		method   string
-		expected []string
+func TestMapMidtransPaymentMethod_NewTypes(t *testing.T) {
+	cases := []struct {
+		paymentType string
+		bank        string
+		fallback    string
+		want        string
 	}{
-		{"BCA_VA", []string{"bca_va"}},
-		{"MANDIRI_VA", []string{"echannel"}},
-		{"BNI_VA", []string{"bni_va"}},
-		{"BRI_VA", []string{"bri_va"}},
-		{"GOPAY", []string{"gopay"}},
-		{"QRIS", []string{"other_qris", "gopay"}},
-		{"MIDTRANS_SNAP", nil},
+		{"shopeepay", "", "MIDTRANS_SNAP", "SHOPEEPAY"},
+		{"cstore", "", "MIDTRANS_SNAP", "CSTORE"},
+		{"akulaku", "", "MIDTRANS_SNAP", "AKULAKU"},
+		{"bca_klikpay", "", "MIDTRANS_SNAP", "BCA_KLIKPAY"},
+		{"", "", "MIDTRANS_SNAP", "MIDTRANS_SNAP"},
+		{"", "", "", "MIDTRANS_SNAP"},
+		{"gopay", "", "BRI_VA", "GOPAY"},
+		{"bank_transfer", "permata", "MIDTRANS_SNAP", "PERMATA_VA"},
+		{"bank_transfer", "cimb", "MIDTRANS_SNAP", "CIMB_VA"},
 	}
-	for _, tc := range enabledCases {
-		got := MidtransEnabledPayments(tc.method)
-		if len(got) != len(tc.expected) {
-			t.Errorf("MidtransEnabledPayments(%q) = %v, ekspektasi %v", tc.method, got, tc.expected)
-			continue
+	for _, tc := range cases {
+		if got := MapMidtransPaymentMethod(tc.paymentType, tc.bank, tc.fallback); got != tc.want {
+			t.Errorf("MapMidtransPaymentMethod(%q, %q, %q) = %q, ekspektasi %q", tc.paymentType, tc.bank, tc.fallback, got, tc.want)
 		}
-		for i := range got {
-			if got[i] != tc.expected[i] {
-				t.Errorf("MidtransEnabledPayments(%q)[%d] = %q, ekspektasi %q", tc.method, i, got[i], tc.expected[i])
-			}
+	}
+}
+
+func TestFormatPaymentMethodLabel_FreeAndNew(t *testing.T) {
+	cases := map[string]string{
+		"FREE":      "Gratis (Promo)",
+		"SHOPEEPAY": "ShopeePay",
+		"CSTORE":        "Alfamart / Indomaret",
+		"AKULAKU":       "Akulaku PayLater",
+		"PERMATA_VA":    "Permata Virtual Account",
+		"CIMB_VA":       "CIMB Niaga Virtual Account",
+		"BANK_TRANSFER": "Virtual Account",
+	}
+	for method, want := range cases {
+		if got := FormatPaymentMethodLabel(method); got != want {
+			t.Errorf("FormatPaymentMethodLabel(%q) = %q, ekspektasi %q", method, got, want)
 		}
+	}
+}
+
+func TestNormalizeRefundAccountNumber(t *testing.T) {
+	if !IsEWalletPaymentMethod("SHOPEEPAY") {
+		t.Error("SHOPEEPAY harus dikenali sebagai E-Wallet")
+	}
+
+	got, err := NormalizeRefundAccountNumber("0812-3456 7890", true)
+	if err != nil || got != "081234567890" {
+		t.Fatalf("NormalizeRefundAccountNumber e-wallet valid gagal: got=%q err=%v", got, err)
+	}
+	if _, err := NormalizeRefundAccountNumber("12345678", true); err == nil {
+		t.Error("8 digit e-wallet harus ditolak")
+	}
+	if _, err := NormalizeRefundAccountNumber("1234567890123456", true); err == nil {
+		t.Error("16 digit e-wallet harus ditolak")
+	}
+	if _, err := NormalizeRefundAccountNumber("12ab5", false); err == nil {
+		t.Error("rekening dengan huruf dan hanya 3 digit harus ditolak")
+	}
+	if _, err := NormalizeRefundAccountNumber("12345abc", false); err == nil {
+		t.Error("rekening dengan huruf meskipun 5 digit harus ditolak")
+	}
+	if _, err := NormalizeRefundAccountNumber("08123456789abc", true); err == nil {
+		t.Error("nomor e-wallet dengan huruf harus ditolak")
+	}
+	if _, err := NormalizeRefundAccountNumber("1234****5678", false); err == nil {
+		t.Error("nomor rekening tersamarkan dengan asterisk harus ditolak")
+	}
+	gotBank, err := NormalizeRefundAccountNumber("1234567890", false)
+	if err != nil || gotBank != "1234567890" {
+		t.Fatalf("NormalizeRefundAccountNumber bank valid gagal: got=%q err=%v", gotBank, err)
 	}
 }

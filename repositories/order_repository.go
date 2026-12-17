@@ -345,15 +345,9 @@ func (r *orderRepository) CreateOrder(ctx context.Context, req *models.CreateOrd
 
 	totalPrice := math.Max(0, subtotal-discountAmount)
 
-	paymentMethod := strings.ToUpper(strings.TrimSpace(req.PaymentMethod))
-	if paymentMethod == "" {
-		paymentMethod = "SANDBOX_PAYMENT"
-	}
-	paymentAccount := strings.TrimSpace(req.PaymentAccount)
-	paymentAccountHolder := strings.TrimSpace(req.PaymentAccountHolder)
-	if paymentAccountHolder == "" {
-		paymentAccountHolder = req.UserName
-	}
+	paymentMethod := models.ResolveInitialPaymentMethod(totalPrice)
+	paymentAccount := ""
+	paymentAccountHolder := req.UserName
 
 	initialStatus := "PENDING_PAYMENT"
 	initialPaymentStatus := "pending"
@@ -377,15 +371,6 @@ func (r *orderRepository) CreateOrder(ctx context.Context, req *models.CreateOrd
 	`, orderID, orderCode, authenticatedUserID, eventID, catID, evtTitle, evtArtist, evtVenue, dateFull, catName, req.Quantity, totalPrice, appliedPromoCode, discountAmount, req.UserName, req.UserEmail, qrCode, seatNumbersStr, attendeeNamesJSON, initialStatus, paymentMethod, paymentAccount, paymentAccountHolder, initialPaymentStatus, initialPaidAt, paymentExpiredAt, now)
 	if err != nil {
 		return nil, fmt.Errorf("gagal membuat data pesanan tiket: %w", err)
-	}
-
-	if initialStatus == "ISSUED" && authenticatedUserID != "" && models.IsEWalletPaymentMethod(paymentMethod) && paymentAccount != "" {
-		// Simpan akun e-wallet pembayaran sebagai preferensi refund default anggota hanya saat pesanan langsung terbit
-		_, _ = tx.ExecContext(ctx, `
-			UPDATE users
-			SET default_refund_bank = $1, default_refund_account = $2, default_refund_holder = $3, updated_at = NOW()
-			WHERE id = $4
-		`, models.FormatPaymentMethodLabel(paymentMethod), paymentAccount, paymentAccountHolder, authenticatedUserID)
 	}
 
 	if appliedPromoID != "" && authenticatedUserID != "" {
@@ -1338,6 +1323,9 @@ func (r *orderRepository) ProcessMidtransPaymentUpdate(ctx context.Context, noti
 		paidAt = time.Now()
 	}
 
+	// Bersihkan payment_account lama bila kanal pembayaran aktual dari Midtrans bukan e-wallet atau berpindah e-wallet.
+	keepPaymentAccount := models.IsEWalletPaymentMethod(mappedMethod) && strings.EqualFold(mappedMethod, strings.TrimSpace(currentMethod))
+
 	_, err = tx.ExecContext(ctx, `
 		UPDATE orders
 		SET status = $1,
@@ -1345,14 +1333,15 @@ func (r *orderRepository) ProcessMidtransPaymentUpdate(ctx context.Context, noti
 		    midtrans_transaction_id = COALESCE(NULLIF($3, ''), midtrans_transaction_id),
 		    midtrans_payment_type = COALESCE(NULLIF($4, ''), midtrans_payment_type),
 		    payment_status = $5,
-		    paid_at = COALESCE(paid_at, $6)
+		    paid_at = COALESCE(paid_at, $6),
+		    payment_account = CASE WHEN $8::boolean THEN payment_account ELSE '' END
 		WHERE id = $7
-	`, targetStatus, mappedMethod, strings.TrimSpace(notif.TransactionID), strings.TrimSpace(notif.PaymentType), normalizedPayStatus, paidAt, orderID)
+	`, targetStatus, mappedMethod, strings.TrimSpace(notif.TransactionID), strings.TrimSpace(notif.PaymentType), normalizedPayStatus, paidAt, orderID, keepPaymentAccount)
 	if err != nil {
 		return nil, false, fmt.Errorf("gagal memperbarui status pembayaran Midtrans: %w", err)
 	}
 
-	if justIssued && userID != "" && models.IsEWalletPaymentMethod(mappedMethod) && strings.TrimSpace(paymentAccount) != "" {
+	if justIssued && userID != "" && keepPaymentAccount && strings.TrimSpace(paymentAccount) != "" {
 		_, _ = tx.ExecContext(ctx, `
 			UPDATE users
 			SET default_refund_bank = $1, default_refund_account = $2, default_refund_holder = $3, updated_at = NOW()

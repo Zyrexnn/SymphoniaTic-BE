@@ -308,6 +308,173 @@ func TestOrderRepository_ProcessMidtransPaymentUpdate_SettlementAndExpire(t *tes
 	})
 }
 
+func TestProcessMidtransPaymentUpdate_ClearsStaleEWalletAccount(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("Pembayaran berubah dari GOPAY ke BRI_VA mengosongkan payment_account", func(t *testing.T) {
+		state := &stubDBState{
+			queryRouter: func(query string, args []driver.Value) stubQueryResult {
+				if strings.Contains(query, "FOR UPDATE") && strings.Contains(query, "FROM orders") {
+					return stubQueryResult{
+						columns: []string{
+							"id", "status", "event_id", "category_name", "quantity", "promo_code",
+							"user_id", "payment_method", "payment_account", "payment_account_holder",
+						},
+						rows: [][]driver.Value{{
+							"ord-stale-1", "PENDING_PAYMENT", "evt-1", "VIP Pit", int64(1), "",
+							"usr-1", "GOPAY", "081234567890", "Budi",
+						}},
+					}
+				}
+				return stubQueryResult{
+					columns: orderStubColumns(),
+					rows:    [][]driver.Value{sampleOrderRow("ISSUED")},
+				}
+			},
+		}
+
+		repo := NewOrderRepository(newStubDB(t, state))
+		_, _, err := repo.ProcessMidtransPaymentUpdate(ctx, &services.MidtransNotification{
+			OrderID:           "SYM-STALE-1",
+			TransactionID:     "tx-bri-1",
+			TransactionStatus: "settlement",
+			FraudStatus:       "accept",
+			PaymentType:       "bank_transfer",
+			VANumbers:         []services.MidtransVANumber{{Bank: "bri", VANumber: "12345"}},
+		})
+		if err != nil {
+			t.Fatalf("ProcessMidtransPaymentUpdate gagal: %v", err)
+		}
+
+		var foundUpdate bool
+		for _, c := range state.calls {
+			if strings.Contains(c.query, "UPDATE users") {
+				t.Fatalf("tidak boleh menyimpan default_refund_* dari payment_account lama saat berganti e-wallet: %v", c.args)
+			}
+			if strings.Contains(c.query, "UPDATE orders") && strings.Contains(c.query, "payment_account = CASE WHEN") {
+				foundUpdate = true
+				if c.args[1] != "BRI_VA" {
+					t.Fatalf("ekspektasi payment_method BRI_VA, dapat %v", c.args[1])
+				}
+				keepAccount, ok := c.args[7].(bool)
+				if !ok || keepAccount {
+					t.Fatalf("ekspektasi argumen keepAccount=false untuk BRI_VA, dapat %v", c.args)
+				}
+			}
+		}
+		if !foundUpdate {
+			t.Fatal("UPDATE orders tidak menyertakan pembersihan kondisional payment_account")
+		}
+	})
+
+	t.Run("Pembayaran tetap GOPAY mempertahankan payment_account", func(t *testing.T) {
+		state := &stubDBState{
+			queryRouter: func(query string, args []driver.Value) stubQueryResult {
+				if strings.Contains(query, "FOR UPDATE") && strings.Contains(query, "FROM orders") {
+					return stubQueryResult{
+						columns: []string{
+							"id", "status", "event_id", "category_name", "quantity", "promo_code",
+							"user_id", "payment_method", "payment_account", "payment_account_holder",
+						},
+						rows: [][]driver.Value{{
+							"ord-ew-1", "PENDING_PAYMENT", "evt-1", "VIP Pit", int64(1), "",
+							"usr-1", "GOPAY", "081234567890", "Budi",
+						}},
+					}
+				}
+				return stubQueryResult{
+					columns: orderStubColumns(),
+					rows:    [][]driver.Value{sampleOrderRow("ISSUED")},
+				}
+			},
+		}
+
+		repo := NewOrderRepository(newStubDB(t, state))
+		_, _, err := repo.ProcessMidtransPaymentUpdate(ctx, &services.MidtransNotification{
+			OrderID:           "SYM-EW-1",
+			TransactionID:     "tx-gopay-1",
+			TransactionStatus: "settlement",
+			FraudStatus:       "accept",
+			PaymentType:       "gopay",
+		})
+		if err != nil {
+			t.Fatalf("ProcessMidtransPaymentUpdate gagal: %v", err)
+		}
+
+		var foundUpdate bool
+		for _, c := range state.calls {
+			if strings.Contains(c.query, "UPDATE orders") && strings.Contains(c.query, "payment_account = CASE WHEN") {
+				foundUpdate = true
+				if c.args[1] != "GOPAY" {
+					t.Fatalf("ekspektasi payment_method GOPAY, dapat %v", c.args[1])
+				}
+				keepAccount, ok := c.args[7].(bool)
+				if !ok || !keepAccount {
+					t.Fatalf("ekspektasi argumen keepAccount=true untuk GOPAY, dapat %v", c.args)
+				}
+			}
+		}
+		if !foundUpdate {
+			t.Fatal("UPDATE orders tidak menyertakan pembersihan kondisional payment_account")
+		}
+	})
+
+	t.Run("Pembayaran berubah dari GOPAY ke SHOPEEPAY mengosongkan payment_account", func(t *testing.T) {
+		state := &stubDBState{
+			queryRouter: func(query string, args []driver.Value) stubQueryResult {
+				if strings.Contains(query, "FOR UPDATE") && strings.Contains(query, "FROM orders") {
+					return stubQueryResult{
+						columns: []string{
+							"id", "status", "event_id", "category_name", "quantity", "promo_code",
+							"user_id", "payment_method", "payment_account", "payment_account_holder",
+						},
+						rows: [][]driver.Value{{
+							"ord-ew-2", "PENDING_PAYMENT", "evt-1", "VIP Pit", int64(1), "",
+							"usr-1", "GOPAY", "081234567890", "Budi",
+						}},
+					}
+				}
+				return stubQueryResult{
+					columns: orderStubColumns(),
+					rows:    [][]driver.Value{sampleOrderRow("ISSUED")},
+				}
+			},
+		}
+
+		repo := NewOrderRepository(newStubDB(t, state))
+		_, _, err := repo.ProcessMidtransPaymentUpdate(ctx, &services.MidtransNotification{
+			OrderID:           "SYM-EW-2",
+			TransactionID:     "tx-spay-1",
+			TransactionStatus: "settlement",
+			FraudStatus:       "accept",
+			PaymentType:       "shopeepay",
+		})
+		if err != nil {
+			t.Fatalf("ProcessMidtransPaymentUpdate gagal: %v", err)
+		}
+
+		var foundUpdate bool
+		for _, c := range state.calls {
+			if strings.Contains(c.query, "UPDATE users") {
+				t.Fatalf("tidak boleh menyimpan default_refund_* dari payment_account lama saat berganti e-wallet: %v", c.args)
+			}
+			if strings.Contains(c.query, "UPDATE orders") && strings.Contains(c.query, "payment_account = CASE WHEN") {
+				foundUpdate = true
+				if c.args[1] != "SHOPEEPAY" {
+					t.Fatalf("ekspektasi payment_method SHOPEEPAY, dapat %v", c.args[1])
+				}
+				keepAccount, ok := c.args[7].(bool)
+				if !ok || keepAccount {
+					t.Fatalf("ekspektasi argumen keepAccount=false saat berganti e-wallet, dapat %v", c.args)
+				}
+			}
+		}
+		if !foundUpdate {
+			t.Fatal("UPDATE orders tidak menyertakan pembersihan kondisional payment_account")
+		}
+	})
+}
+
 func TestOrderRepository_ExpireStalePendingOrders(t *testing.T) {
 	ctx := context.Background()
 	state := &stubDBState{
@@ -613,6 +780,110 @@ func TestOrderRepository_CreateOrderTakesPurchaseAdvisoryLock(t *testing.T) {
 	}
 }
 
+func TestOrderRepository_CreateOrder_PaymentMethodBySnapOrFree(t *testing.T) {
+	ctx := context.Background()
+	futureConcert := time.Now().Add(48 * time.Hour)
+
+	t.Run("Total > 0 menghasilkan MIDTRANS_SNAP dengan payment_account kosong walau klien mengirim GOPAY", func(t *testing.T) {
+		state := &stubDBState{
+			queryRouter: func(query string, args []driver.Value) stubQueryResult {
+				switch {
+				case strings.Contains(query, "FROM events"):
+					return stubQueryResult{
+						columns: []string{"title", "artist", "venue", "date", "time", "open_gate", "address", "is_closed", "status", "event_date_time", "sales_end_at"},
+						rows:    [][]driver.Value{{"Simfoni", "Orkestra", "Aula", "2027-04-18", "19:30", "18:00", "Jl", false, "SCHEDULED", futureConcert, nil}},
+					}
+				case strings.Contains(query, "SUM(quantity)") && strings.Contains(query, "FROM orders"):
+					return stubQueryResult{columns: []string{"existing_qty"}, rows: [][]driver.Value{{int64(0)}}}
+				case strings.Contains(query, "FROM ticket_categories"):
+					return stubQueryResult{
+						columns: []string{"id", "event_id", "name", "price", "quota", "remaining_quota"},
+						rows:    [][]driver.Value{{"cat-vip", "evt-1", "VIP Pit", float64(750000), int64(14), int64(14)}},
+					}
+				default:
+					return stubQueryResult{}
+				}
+			},
+		}
+		rec, err := NewOrderRepository(newStubDB(t, state)).CreateOrder(ctx, &models.CreateOrderRequest{
+			EventID:          "evt-1",
+			TicketCategoryID: "cat-vip",
+			Quantity:         1,
+			UserName:         "Budi",
+			UserEmail:        "budi@example.com",
+			PaymentMethod:    "GOPAY",
+			PaymentAccount:   "081234567890",
+		}, "usr-1")
+		if err != nil {
+			t.Fatalf("CreateOrder gagal: %v", err)
+		}
+		if rec.PaymentMethod != models.PaymentMethodMidtransSnap {
+			t.Fatalf("ekspektasi PaymentMethod %q, dapat %q", models.PaymentMethodMidtransSnap, rec.PaymentMethod)
+		}
+		if rec.PaymentAccount != "" {
+			t.Fatalf("ekspektasi PaymentAccount kosong, dapat %q", rec.PaymentAccount)
+		}
+		var foundInsert bool
+		for _, c := range state.calls {
+			if strings.Contains(c.query, "INSERT INTO orders") {
+				foundInsert = true
+				if len(c.args) < 22 || c.args[20] != models.PaymentMethodMidtransSnap || c.args[21] != "" {
+					t.Fatalf("ekspektasi argumen INSERT payment_method=%q payment_account=\"\", dapat %v", models.PaymentMethodMidtransSnap, c.args)
+				}
+			}
+		}
+		if !foundInsert {
+			t.Fatal("INSERT INTO orders tidak dijalankan")
+		}
+	})
+
+	t.Run("Total == 0 (promo 100%) menghasilkan FREE dan status ISSUED", func(t *testing.T) {
+		now := time.Now()
+		state := &stubDBState{
+			queryRouter: func(query string, args []driver.Value) stubQueryResult {
+				switch {
+				case strings.Contains(query, "FROM events"):
+					return stubQueryResult{
+						columns: []string{"title", "artist", "venue", "date", "time", "open_gate", "address", "is_closed", "status", "event_date_time", "sales_end_at"},
+						rows:    [][]driver.Value{{"Simfoni", "Orkestra", "Aula", "2027-04-18", "19:30", "18:00", "Jl", false, "SCHEDULED", futureConcert, nil}},
+					}
+				case strings.Contains(query, "SUM(quantity)") && strings.Contains(query, "FROM orders"):
+					return stubQueryResult{columns: []string{"existing_qty"}, rows: [][]driver.Value{{int64(0)}}}
+				case strings.Contains(query, "FROM ticket_categories"):
+					return stubQueryResult{
+						columns: []string{"id", "event_id", "name", "price", "quota", "remaining_quota"},
+						rows:    [][]driver.Value{{"cat-vip", "evt-1", "VIP Pit", float64(500000), int64(14), int64(14)}},
+					}
+				case strings.Contains(query, "FROM promotions"):
+					return stubQueryResult{
+						columns: []string{"id", "code", "discount_type", "discount_value", "min_order_amount", "max_discount_amount", "is_member_only", "is_active", "remaining_quota", "valid_from", "valid_until"},
+						rows:    [][]driver.Value{{"promo-100", "GRATIS100", "PERCENTAGE", float64(100), float64(0), float64(0), false, true, int64(5), now.Add(-time.Hour), now.Add(time.Hour)}},
+					}
+				case strings.Contains(query, "FROM user_promo_usages"):
+					return stubQueryResult{columns: []string{"exists"}, rows: [][]driver.Value{{false}}}
+				default:
+					return stubQueryResult{}
+				}
+			},
+		}
+		rec, err := NewOrderRepository(newStubDB(t, state)).CreateOrder(ctx, &models.CreateOrderRequest{
+			EventID:          "evt-1",
+			TicketCategoryID: "cat-vip",
+			Quantity:         1,
+			UserName:         "Budi",
+			UserEmail:        "budi@example.com",
+			PromoCode:        "GRATIS100",
+			PaymentMethod:    "BCA_VA",
+		}, "usr-1")
+		if err != nil {
+			t.Fatalf("CreateOrder promo 100%% gagal: %v", err)
+		}
+		if rec.Status != "ISSUED" || rec.PaymentMethod != models.PaymentMethodFree {
+			t.Fatalf("ekspektasi status ISSUED & PaymentMethod %q, dapat status=%q method=%q", models.PaymentMethodFree, rec.Status, rec.PaymentMethod)
+		}
+	})
+}
+
 func TestValidateAdminOrderStatusTransition_RefundRequestedAndLatePayment(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -638,4 +909,54 @@ func TestValidateAdminOrderStatusTransition_RefundRequestedAndLatePayment(t *tes
 			}
 		})
 	}
+}
+
+
+func TestSubmitDirectUserRefund_SaveAsDefaultFalse(t *testing.T) {
+	ctx := context.Background()
+	runCase := func(t *testing.T, saveFlag *bool, wantUserUpdate bool) {
+		t.Helper()
+		state := &stubDBState{
+			queryRouter: func(query string, args []driver.Value) stubQueryResult {
+				switch {
+				case strings.Contains(query, "FROM orders"):
+					return stubQueryResult{
+						columns: []string{"status", "checked_in_seats"},
+						rows:    [][]driver.Value{{"ISSUED", ""}},
+					}
+				case strings.Contains(query, "FROM refund_requests"):
+					return stubQueryResult{columns: []string{"id", "status"}}
+				default:
+					return stubQueryResult{}
+				}
+			},
+		}
+		repo := NewRefundRepository(newStubDB(t, state))
+		_, err := repo.SubmitDirectUserRefund(ctx, &models.OrderRecord{
+			ID: "ord-1", OrderCode: "SYM-1", UserID: "usr-1", UserEmail: "a@b.com", TotalPrice: 100000,
+		}, &models.SubmitUserRefundInput{
+			BankName:      "GoPay",
+			AccountNumber: "081234567890",
+			AccountHolder: "Budi",
+			SaveAsDefault: saveFlag,
+		})
+		if err != nil {
+			t.Fatalf("SubmitDirectUserRefund gagal: %v", err)
+		}
+		var updatedUsers bool
+		for _, c := range state.calls {
+			if strings.Contains(c.query, "UPDATE users") && strings.Contains(c.query, "default_refund_bank") {
+				updatedUsers = true
+			}
+		}
+		if updatedUsers != wantUserUpdate {
+			t.Fatalf("ekspektasi UPDATE users=%v, dapat %v", wantUserUpdate, updatedUsers)
+		}
+	}
+
+	f := false
+	tr := true
+	t.Run("SaveAsDefault false tidak memperbarui default_refund_*", func(t *testing.T) { runCase(t, &f, false) })
+	t.Run("SaveAsDefault nil memperbarui default_refund_*", func(t *testing.T) { runCase(t, nil, true) })
+	t.Run("SaveAsDefault true memperbarui default_refund_*", func(t *testing.T) { runCase(t, &tr, true) })
 }

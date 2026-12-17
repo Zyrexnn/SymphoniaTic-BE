@@ -273,7 +273,11 @@ func (c *PaymentController) SimulateSandboxPayment(ctx *fiber.Ctx) error {
 	message := "Simulasi pembayaran berhasil."
 	switch action {
 	case "settlement":
-		message = "Simulasi Sandbox berhasil: Pembayaran terverifikasi dan E-Ticket resmi telah terbit."
+		if strings.EqualFold(strings.TrimSpace(orderRecord.PaymentMethod), models.PaymentMethodMidtransSnap) || strings.TrimSpace(orderRecord.PaymentMethod) == "" {
+			message = "Simulasi Sandbox berhasil: Pembayaran disimulasikan sebagai BCA Virtual Account dan E-Ticket resmi telah terbit."
+		} else {
+			message = "Simulasi Sandbox berhasil: Pembayaran terverifikasi dan E-Ticket resmi telah terbit."
+		}
 	case "expire":
 		message = "Simulasi Sandbox: Pembayaran kedaluwarsa. Kuota dan kursi telah dilepaskan."
 	case "cancel":
@@ -293,7 +297,7 @@ func isSandboxSimulationAllowed() bool {
 
 func sandboxPaymentTypeFromMethod(method string) string {
 	switch strings.ToUpper(strings.TrimSpace(method)) {
-	case "BCA_VA", "BNI_VA", "BRI_VA":
+	case "BCA_VA", "BNI_VA", "BRI_VA", models.PaymentMethodMidtransSnap, "":
 		return "bank_transfer"
 	case "MANDIRI_VA":
 		return "echannel"
@@ -310,7 +314,7 @@ func sandboxPaymentTypeFromMethod(method string) string {
 
 func sandboxBankFromMethod(method string) string {
 	switch strings.ToUpper(strings.TrimSpace(method)) {
-	case "BCA_VA":
+	case "BCA_VA", models.PaymentMethodMidtransSnap, "":
 		return "bca"
 	case "BNI_VA":
 		return "bni"
