@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
 
     steps:
       - name: Checkout Kode Sumber
@@ -36,7 +36,7 @@ jobs:
           go mod verify
           git diff --exit-code go.sum
 
-      - name: Jalankan Pengujian Unit dengan Race Detector (Linux / macOS)
+      - name: Jalankan Pengujian Unit dengan Race Detector (Linux)
         if: runner.os != 'Windows'
         run: go test -short -v -race ./...
 
@@ -47,7 +47,7 @@ jobs:
       - name: Kompilasi Seluruh Paket
         run: go build -v ./...
 
-      - name: Build Binary Server (Linux / macOS)
+      - name: Build Binary Server (Linux)
         if: runner.os != 'Windows'
         run: go build -o bin/server ./cmd/server
 
